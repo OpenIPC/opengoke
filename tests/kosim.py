@@ -5,6 +5,7 @@ Python callable. Two builds with the same exports (the vendor's and ours) can
 then be driven with the same calls, and everything they do to the outside
 compared: calls into the kernel with their arguments, and memory.
 """
+import math
 import struct
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_PROT_ALL
@@ -191,6 +192,7 @@ BUILTIN = {
     '__copy_from_user': lambda m, d, s, n: (0, _memcpy(m, d, s, n)[1]),
     '__copy_to_user': lambda m, d, s, n: (0, _memcpy(m, d, s, n)[1]),
     'kmem_cache_alloc': _alloc, '__kmalloc': _kmalloc, 'kfree': lambda m, p: (0, None),
+    'int_sqrt': lambda m, x: (math.isqrt(x), None),
     '__aeabi_uidiv': _udiv, 'wait_for_completion': _sleep, 'schedule': _sleep,
     **dict.fromkeys(('__init_waitqueue_head', 'kernel_thread', 'complete', '__wake_up',
                      'prepare_to_wait', 'finish_wait', 'add_preempt_count',

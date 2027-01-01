@@ -1245,18 +1245,38 @@ static u32 log2_16(u32 v)
 
 /*
  * The QP at which a picture of that size needs about that bit rate. The SDK
- * has a table for it; this is within 1 of that, or 3 for 352x288 and smaller
- * up to 4 Mbit/s.
+ * has a table for it, by the next bit rate up and the next standard size down.
+ * This is within 1 of that, and 3 from 6 Mbit/s for 352x288 and smaller.
+ * On a dark, still scene the limit made from it decides the quality: 3 more
+ * for a 640x360 stream left a third of its bits.
  */
 static u8 venc_qp(u32 bitrate, u32 pixels)
 {
-	int qp;
+	static const u32 sizes[] = {
+		1920 * 1080, 1280 * 1024, 1280 * 960, 1280 * 720, 1024 * 768,
+		800 * 600, 720 * 576, 720 * 480, 640 * 480, 352 * 288, 352 * 240,
+	};
+	static const u32 rates[] = {
+		256000, 512000, 768000, 1000000, 1500000, 2000000, 3000000,
+		4000000, 6000000, 8000000, 10000000,
+	};
+	int i, qp;
 
-	bitrate = clamp_t(u32, bitrate, 256000, 10000000);
-	pixels = clamp_t(u32, pixels, 352 * 240, 1920 * 1080);
-	qp = 2 * 493 - 4 * (int)(log2_16(bitrate) - log2_16(256000)) -
-	     7 * (int)(log2_16(1920 * 1080) - log2_16(pixels));
-	return clamp(DIV_ROUND_CLOSEST(qp, 32), 1, 51);
+	for (i = 0; i < ARRAY_SIZE(rates) - 1 && bitrate > rates[i]; i++)
+		;
+	bitrate = rates[i];
+	for (i = 0; i < ARRAY_SIZE(sizes) - 1 && pixels < sizes[i]; i++)
+		;
+	if (sizes[i] < 640 * 480) {
+		qp = 20 - DIV_ROUND_CLOSEST(6 * int_sqrt(bitrate), 1000);
+		if (sizes[i] < 352 * 288)
+			qp--;
+	} else {
+		qp = 2 * 493 - 4 * (int)(log2_16(bitrate) - log2_16(256000)) -
+		     7 * (int)(log2_16(1920 * 1080) - log2_16(sizes[i]));
+		qp = DIV_ROUND_CLOSEST(qp, 32);
+	}
+	return clamp(qp, 1, 51);
 }
 
 static int venc_set_bitrate(const void __user *user)
@@ -1368,7 +1388,8 @@ static int venc_get_config(void __user *user)
 		if (media.info.cap.format == VI_INTERLACED)
 			t *= 2;
 		h.ticks_rate = 90000;
-		h.ticks = t / 51200 * 9 + t % 51200 * 9 / 51200;
+		/* a frame time has lost its fraction: 15 fps are 6000, not 5999 */
+		h.ticks = t / 51200 * 9 + (t % 51200 * 9 + 8) / 51200;
 	}
 	return copy_to_user(user, &h, sizeof(h)) ? -EFAULT : 0;
 }

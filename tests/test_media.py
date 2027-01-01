@@ -232,7 +232,7 @@ def extra(rng, size):
 
 
 # and the sensor can tell of itself: struct vi_capability
-CAPABILITY = [(4, 4, (17066667, 20480000, 20500480, 21354675, 8533333, 10240000, 40960000)), (8, 1, (0, 1, 2)), (9, 1, (0, 1, 2, 3)),
+CAPABILITY = [(4, 4, (17066667, 20480000, 20500480, 21354675, 8533333, 10240000, 34133333, 40960000)), (8, 1, (0, 1, 2)), (9, 1, (0, 1, 2, 3)),
               (284, 1, (0, 14, 127)), (285, 1, (0, 1, 2, 3)), (292, 1, (0, 1)), (9, 1, (0, 1, 2, 3))]
 SENSORS = (1280, 720), (1920, 1080), (1920, 1088), (1600, 1200), (2048, 1536), (720, 576)
 
@@ -306,6 +306,7 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
             bitrates(rng, sides)
             settings(rng, new(), calls)
             formats(rng, new(), calls)
+            frame_times(new, calls)
             for theme in THEMES:
                 sides = new()
                 for cmd, arg in themed(rng, theme, calls):
@@ -392,6 +393,20 @@ def bitrates(rng, sides):
                 apart = max(abs(a - b) for a, b in zip(out[0][4], out[2][4]))
                 if apart > worst: worst, where = apart, what
     print('QP for a bit rate: at most %d apart, %s' % (worst, where))
+    if worst > 4: sys.exit('DIFFERS: too far apart')
+
+
+def frame_times(new, calls):
+    """How long a picture is at each rate of the sensor; the SDK's is wrong at 12.5 and 23.976."""
+    for t in 4266667, 8533333, 8541875, 10240000, 17066667, 17083750, 20480000, 25600000, 34133333:
+        sides = new()
+        for s in sides:
+            s.tell([(4, struct.pack('<I', t))])
+            for cmd, arg in calls:
+                s.ioctl(cmd, arg)
+                if cmd == 0x7681: break
+            s.rated = True      # the streamer asks for the rate the sensor has
+        compare(*(s.ioctl(0xC0046540, struct.pack('<I', 1) + bytes(192)) for s in sides), 'frame time %d' % t)
 
 
 THEMES = 'B pictures', 'turned', 'channels'

@@ -116,12 +116,11 @@ Different on purpose:
 Different on purpose:
 
 - The SDK's has a table for the QP that belongs to a bit rate and a picture size. Ours has a
-  formula, which at the table's sizes is within 1 of it, or 3 for 352x288 and smaller up to
-  4 Mbit/s. Between two sizes the SDK's takes the smaller one's QP and ours what is between:
-  for 640x360 that is up to 9 higher at the highest rates. It matters for the modes 1 to 3 of
-  `40046538`, where it is a limit for the QP.
+  formula, which is within 1 of it, or 3 for 352x288 and smaller from 6 Mbit/s. It matters for
+  the modes 1 to 3 of `40046538`, where it is a limit for the QP.
 - The time of a picture follows the sensor's rate after that was changed, and so do the ticks in
-  `c0046540`. The SDK's keeps the rate it started with.
+  `c0046540`. The SDK's keeps the rate it started with. At 12.5 and 23.976 pictures a second the
+  SDK's has the ticks wrong, ours has 7200 and 3753.
 - The distance of P pictures cannot change while the stream runs (`-EBUSY`): the interrupt
   divides by it.
 - CAVLC, which the SDK's encodes on the ARM, is refused at the start.
@@ -131,7 +130,7 @@ Different on purpose:
 
 ## Testing
 
-No camera has run any of it. What was done instead:
+### Against the SDK's
 
 `tests/test_media.py` runs the SDK's `media.ko` and ours side by side against a model of the
 camera (`tests/machine.py`), with the same `hal.ko` and the SDK's `sensor.ko`, and compares
@@ -153,16 +152,44 @@ do now. Of the rest most do the same as before, such as one more cache line writ
 covered are `/dev/gk_fw` and refusals that need a picture wider than 2560 or channels without
 any memory.
 
-On the QEMU model OpenIPC's GK7102C-A image runs with it, also with a kernel that checks for
+### On the QEMU model
+
+OpenIPC's GK7102C-A image runs with it, also with a kernel that checks for
 sleeping in atomic context: both H.264 streams decode, the JPEG and the overlays are right,
 the streamer can be stopped and started again, and `media.ko` be unloaded and loaded again. The
 start gives the DSP the same 49 commands in the same order as with the SDK's.
 
-Not tested, and for a camera to show:
+The model's DSP is a stand-in that encodes pictures of its own. It takes the commands, but would
+not notice a wrong one.
 
-- **The real DSP.** The model's is a stand-in that encodes pictures of its own. It takes the
-  commands, but would not notice a wrong one that the SDK's `media.ko` also never gives.
-- Picture quality, the exposure and white balance loop on a real picture, and the load on memory.
+### On a camera
+
+A GK7102C-A with a MIS2003, 1920x1080 at 15 pictures a second, 36 MiB for Linux, and OpenIPC's
+streamer. The SDK's modules and ours ran in turns on it, with the same settings:
+
+| | SDK's | ours |
+|---|---|---|
+| pictures a second, both H.264 streams | 15 | 15 |
+| 1920x1080, 2 Mbit/s at most, kbit/s used | 139..144 | 145..224 |
+| 640x360, 0.5 Mbit/s at most, kbit/s used | 177..182 | 173..186 |
+| CPU busy, both streams read | 25..30 % | 24..27 % |
+| exposure and gain | at their limits | the same values |
+
+The scene was dark, and the lower limit for the QP decided the bit rate. Ours is 1 lower for
+that size and rate, hence the first line.
+
+- 15 minutes: 13502 pictures in 900 s, all of them decode, and the free memory stays the same.
+- The streamer stopped and started 5 times; then all modules unloaded, loaded and started again.
+- The time, a text and the logo are in their places in both streams and in the JPEG.
+- Our `hal.ko` and `hw_crypto.ko` stream with the SDK's `media.ko`, too.
+
+The kernel there was older than OpenIPC's GPIO code for this chip (OpenIPC/linux#491) and lacked
+four functions. A small module supplied them, and the pads were set by hand: both for the SDK's
+modules and for ours.
+
+### Not tested
+
+- The picture of a lit scene: its colours, and the exposure and white balance loop at work.
 - Suspend and resume of the whole camera, fields from an interlaced sensor, and B pictures: the
   commands are compared, no picture was made.
 - The statistics' locking against an interrupt in the middle of it.

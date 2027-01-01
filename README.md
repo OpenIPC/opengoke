@@ -3,9 +3,8 @@
 Open kernel modules for Goke GK710x IP camera SoCs, to replace the SDK's
 binary ones one at a time, for [OpenIPC](https://openipc.org/).
 
-**No camera has run this yet.** It is tested against the SDK's modules in an
-emulator, and streams on a QEMU model of the GK7102C-A whose DSP is a stand-in
-(see [Tests](#tests)).
+One GK7102C-A camera has streamed with all three modules, in a dark room, so
+nobody has judged its picture yet: see [docs/media.md](docs/media.md#on-a-camera).
 
 ## What is here
 
