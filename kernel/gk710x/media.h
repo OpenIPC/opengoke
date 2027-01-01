@@ -61,17 +61,19 @@ enum media_state {
 	MEDIA_NEW	= 255,		/* idle, since the module was loaded */
 };
 
+#define MEDIA_STREAMS	4
+
 struct media_memory {
 	u32 bits;			/* the encoder's output, physical */
 	u32 bits_size;
 	u32 dsp;			/* the DSP's own */
 	u32 dsp_size;
-	void *overlay;
-	void *roi;			/* each stream's areas of interest */
+	u32 overlay;
+	void *roi[MEDIA_STREAMS];	/* each stream's areas of interest */
 };
 
 #define OVERLAY_MEMORY	0x100000
-#define ROI_MEMORY	0x80000
+#define ROI_SIZE	0x20000
 
 enum stream_type {
 	STREAM_H264	= 1,
@@ -89,7 +91,6 @@ struct media_stream {
 	u16 y;
 };
 
-#define MEDIA_STREAMS	4
 #define MEDIA_CHANNELS	4
 #define MIXER		1		/* the DSP's for overlays */
 

@@ -35,7 +35,6 @@
 #define SESSIONS		16
 #define QT_SIZE			128		/* luma, then chroma */
 #define QT_VERSIONS		4
-#define ROI_SIZE		(ROI_MEMORY / MEDIA_STREAMS)
 
 /* the ring: of each picture */
 struct venc_desc {
@@ -501,7 +500,7 @@ static void venc_send_params(int i, u32 params)
 		cmd.reserved4 = h->reserved4;
 	if (params & PARAM_ROI) {
 		if (h->roi) {
-			void *map = media.memory.roi + i * ROI_SIZE;
+			void *map = media.memory.roi[i];
 
 			gk_cache_clean_range(map, ROI_SIZE);
 			cmd.roi = dsp_addr(map);
@@ -1398,7 +1397,7 @@ static int venc_get_config(void __user *user)
 static bool venc_roi_valid(int i)
 {
 	const struct media_stream *s = &venc_streams[i];
-	const u32 *map = media.memory.roi + i * ROI_SIZE;
+	const u32 *map = media.memory.roi[i];
 	u32 n = ALIGN((s->height >> 4) * 4 * (s->width >> 4), 32);
 	u32 j;
 
@@ -1750,8 +1749,12 @@ int venc_ioctl(struct media_file *file, unsigned int cmd, unsigned long arg)
 
 void venc_exit(void)
 {
-	kfree(media.memory.roi);
-	media.memory.roi = NULL;
+	int i;
+
+	for (i = 0; i < MEDIA_STREAMS; i++) {
+		kfree(media.memory.roi[i]);
+		media.memory.roi[i] = NULL;
+	}
 	kfree(venc.pts);
 	venc.pts = NULL;
 	kfree(venc.ring);
@@ -1762,15 +1765,22 @@ void venc_exit(void)
 
 int venc_init(void)
 {
+	int i;
+
 	venc.tables = kzalloc(sizeof(*venc.tables), GFP_KERNEL);
 	venc.ring = kcalloc(RING_ENTRIES, sizeof(*venc.ring), GFP_KERNEL);
 	venc.pts = kcalloc(RING_ENTRIES, sizeof(*venc.pts), GFP_KERNEL);
-	media.memory.roi = kzalloc(MEDIA_STREAMS * ROI_SIZE, GFP_KERNEL);
-	if (!venc.tables || !venc.ring || !venc.pts || !media.memory.roi) {
-		venc_exit();
-		return -ENOMEM;
+	if (!venc.tables || !venc.ring || !venc.pts)
+		goto fail;
+	for (i = 0; i < MEDIA_STREAMS; i++) {
+		media.memory.roi[i] = kzalloc(ROI_SIZE, GFP_KERNEL);
+		if (!media.memory.roi[i])
+			goto fail;
 	}
 	sema_init(&venc.ready, 0);
 	ring_reset();
 	return 0;
+fail:
+	venc_exit();
+	return -ENOMEM;
 }

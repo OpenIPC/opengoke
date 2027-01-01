@@ -125,6 +125,7 @@ class Machine:
         self.threads, self.devs, self.cdevs, self.fops, self.drvdata = [], {}, {}, {}, {}
         self.i2c, self.sensor = [], sensor or OV9732()
         self.mmap, self.maps, self.left = 0x50000000, [], 200
+        self.largest = 1 << 22      # what kmalloc finds in one piece
         names = [n[2:] for n in dir(self) if n.startswith('k_')]
         imports = Everything(self, {n: getattr(self, 'k_' + n) for n in names})
         for n, v in {'get_ppm_virt': PPM, 'get_ppm_phys': PPM, 'get_apb_virt': APB, 'get_ahb_virt': AHB,
@@ -201,6 +202,7 @@ class Machine:
 
     # memory and strings
     def k_kmem_cache_alloc(self, m, n, flags):
+        if n > self.largest: return 0, None
         a = m.alloc(n)
         if flags & 0x8000: m.w(a, bytes(n))                 # __GFP_ZERO
         return a, None

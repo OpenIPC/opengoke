@@ -70,7 +70,7 @@ static int overlay_set(struct media_file *file, const void __user *user)
 {
 	const struct media_map *map = &file->map[MAP_OVERLAY];
 	struct overlay_cmd cmd = { 0 };
-	const u32 memory = DSP_ADDR(virt_to_phys(media.memory.overlay));
+	const u32 memory = DSP_ADDR(media.memory.overlay);
 	struct overlay overlay;
 	int i, n = 0, stream;
 	u32 clut;

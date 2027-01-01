@@ -25,7 +25,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../tools'))
 from unicorn import UC_HOOK_CODE
 from kosim import Bug, Blocked, Later, HEAP, PPM, REGS
-from machine import Machine, virt
+from machine import BSB_PHYS, BSB_SIZE, Machine, virt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ioctl_map = __import__('ioctl-map')
@@ -121,7 +121,10 @@ class Side:
         out = []
         for x in self.k.seen:
             if x[0] == 'command': x = x[0], self.pointers(x[1]), self.tables(x[1])
-            elif x[0] == 'mmap' and HEAP <= virt(x[1]) < self.k.m.heap: x = x[0], self.k.m.r(virt(x[1]), 32), x[2]
+            elif x[0] == 'mmap' and HEAP <= virt(x[1]) < self.k.m.heap:
+                x = x[0], self.k.m.r(virt(x[1]), 32), x[2]
+                # ours has the areas of interest in four pieces
+                if out and out[-1][:2] == x[:2] and x[2] == 0x20000: x = *x[:2], out.pop()[2] + x[2]
             out.append(x)
         return out
 
@@ -307,6 +310,7 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
             settings(rng, new(), calls)
             formats(rng, new(), calls)
             frame_times(new, calls)
+            scarce(hal, sensor, ours, calls)
             for theme in THEMES:
                 sides = new()
                 for cmd, arg in themed(rng, theme, calls):
@@ -394,6 +398,27 @@ def bitrates(rng, sides):
                 if apart > worst: worst, where = apart, what
     print('QP for a bit rate: at most %d apart, %s' % (worst, where))
     if worst > 4: sys.exit('DIFFERS: too far apart')
+
+
+class Scarce(Side):
+    """No more than 128 KiB in one piece, as on a camera that has run for a while."""
+    def prepare(self, k): k.largest = 1 << 17
+
+
+def scarce(hal, sensor, ours, calls):
+    """The start gives the same then, but for the encoder's buffer, half of which has the overlays."""
+    plenty, less = Side(hal, sensor, ours), Scarce(hal, sensor, ours)
+    for cmd, arg in calls:
+        a, b = (s.ioctl(cmd, arg)[0] for s in (plenty, less))
+        if a != b: sys.exit('DIFFERS: %08x gives %s, and %s when memory is scarce' % (cmd, a, b))
+        b = [x for x in less.k.seen if x[0] == 'mmap']
+        if cmd in (0x80046D02, 0x80046D05, 0x80046D06) and any(x[1:] != (BSB_PHYS, BSB_SIZE // 2) for x in b) or \
+           cmd == 0x80046D10 and b != [('mmap', BSB_PHYS + BSB_SIZE // 2, BSB_SIZE // 2)]:
+            sys.exit('DIFFERS: %08x maps %s when memory is scarce' % (cmd, b))
+        for x in less.k.seen:
+            if x[0] == 'command' and struct.unpack_from('<I', x[1])[0] == 0x80007:
+                for v in struct.unpack_from('<6I', x[1], 12):
+                    if v and not BSB_SIZE // 2 <= (v | 0xC0000000) - BSB_PHYS < BSB_SIZE: sys.exit('DIFFERS: an overlay at %#x' % v)
 
 
 def frame_times(new, calls):

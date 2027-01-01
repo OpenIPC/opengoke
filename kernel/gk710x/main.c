@@ -44,12 +44,12 @@ static int media_memory(enum media_map_id id, u32 *phys, u32 *size)
 		*size = media.memory.dsp_size;
 		return 0;
 	case MAP_OVERLAY:
-		*phys = virt_to_phys(media.memory.overlay);
+		*phys = media.memory.overlay;
 		*size = OVERLAY_MEMORY;
 		return 0;
 	case MAP_ROI:
-		*phys = virt_to_phys(media.memory.roi);
-		*size = ROI_MEMORY;
+		*phys = virt_to_phys(media.memory.roi[0]);
+		*size = MEDIA_STREAMS * ROI_SIZE;
 		return 0;
 	case MAP_MOTION:
 		gk_get_idx_tabs_mem(&motion);
@@ -118,6 +118,18 @@ static int media_unmap(struct media_file *file, enum media_map_id id)
 	return ret;
 }
 
+/* The user sees one piece. They are four, which are easier to get. */
+static int media_mmap_roi(struct vm_area_struct *vma)
+{
+	int i, ret = 0;
+
+	for (i = 0; !ret && i < MEDIA_STREAMS; i++)
+		ret = remap_pfn_range(vma, vma->vm_start + i * ROI_SIZE,
+				      virt_to_phys(media.memory.roi[i]) >> PAGE_SHIFT,
+				      ROI_SIZE, vma->vm_page_prot);
+	return ret ? -ENOMEM : 0;
+}
+
 static int media_mmap(struct file *f, struct vm_area_struct *vma)
 {
 	struct media_file *file = f->private_data;
@@ -134,6 +146,8 @@ static int media_mmap(struct file *f, struct vm_area_struct *vma)
 	size = PAGE_ALIGN(size);
 	if (len != size && len != 2 * size)
 		return -EINVAL;
+	if (file->mapping == MAP_ROI)
+		return media_mmap_roi(vma);
 	ret = remap_pfn_range(vma, vma->vm_start, phys >> PAGE_SHIFT, size,
 			      vma->vm_page_prot);
 	if (!ret && len != size)
@@ -308,6 +322,28 @@ fail_region:
 	return ret;
 }
 
+static void *overlay_pages;	/* or NULL: a part of the encoder's buffer */
+
+/*
+ * A camera that has run for a while may not have 1 MiB in one piece, which
+ * the DSP needs (OpenIPC/firmware#3468). The encoder's buffer is outside of
+ * Linux's memory and there always, and does with half of its 2 MiB.
+ */
+static int __init overlay_init(void)
+{
+	overlay_pages = kzalloc(OVERLAY_MEMORY, GFP_KERNEL | __GFP_NOWARN);
+	if (overlay_pages) {
+		media.memory.overlay = virt_to_phys(overlay_pages);
+		return 0;
+	}
+	if (media.memory.bits_size < 2 * OVERLAY_MEMORY)
+		return -ENOMEM;
+	media.memory.bits_size -= OVERLAY_MEMORY;
+	media.memory.overlay = media.memory.bits + media.memory.bits_size;
+	pr_info("media: no free 1 MiB, the overlays take it from the encoder's buffer\n");
+	return 0;
+}
+
 static int __init media_init(void)
 {
 	int ret;
@@ -317,9 +353,9 @@ static int __init media_init(void)
 	media.memory.dsp = get_dspmem_phys();
 	media.memory.dsp_size = get_dspmem_size();
 	memset((void *)get_bsbmem_virt(), 0, media.memory.bits_size);
-	media.memory.overlay = kzalloc(OVERLAY_MEMORY, GFP_KERNEL);
-	if (!media.memory.overlay)
-		return -ENOMEM;
+	ret = overlay_init();
+	if (ret)
+		return ret;
 	ret = ISP_Init();
 	if (ret)
 		goto fail_overlay;
@@ -350,7 +386,7 @@ fail_vi:
 fail_isp:
 	ISP_Exit();
 fail_overlay:
-	kfree(media.memory.overlay);
+	kfree(overlay_pages);
 	return ret;
 }
 module_init(media_init);
@@ -365,7 +401,7 @@ static void __exit media_exit(void)
 	venc_exit();
 	VI_Exit();
 	ISP_Exit();
-	kfree(media.memory.overlay);
+	kfree(overlay_pages);
 }
 module_exit(media_exit);
 

@@ -86,6 +86,10 @@ Different on purpose:
 the overlay memory is refused; the SDK's gave the DSP address 0 for it, and cleaned the
 cache at whatever address it was, which faults where there is no page.
 
+The DSP needs the overlay memory, 1 MiB, in one piece. If Linux has none, which the SDK's
+`media.ko` does not survive, ours takes it from the encoder's buffer: that is 2 MiB outside of
+Linux's memory, and then 1 MiB. `dmesg` says so.
+
 Left out: `c0046f02`, which picks the overlay for the video output, and the option to keep the
 noise reduction out of the areas of an overlay, which needs the privacy masks. OpenIPC's
 streamer does not turn it on.
@@ -121,6 +125,7 @@ Different on purpose:
 - The time of a picture follows the sensor's rate after that was changed, and so do the ticks in
   `c0046540`. The SDK's keeps the rate it started with. At 12.5 and 23.976 pictures a second the
   SDK's has the ticks wrong, ours has 7200 and 3753.
+- The areas of interest are four pieces of 128 KiB and not one of 512 KiB. The user sees one.
 - The distance of P pictures cannot change while the stream runs (`-EBUSY`): the interrupt
   divides by it.
 - CAVLC, which the SDK's encodes on the ARM, is refused at the start.
@@ -175,12 +180,25 @@ streamer. The SDK's modules and ours ran in turns on it, with the same settings:
 | CPU busy, both streams read | 25..30 % | 24..27 % |
 | exposure and gain | at their limits | the same values |
 
-The scene was dark, and the lower limit for the QP decided the bit rate. Ours is 1 lower for
-that size and rate, hence the first line.
+The scene was dark there, and the lower limit for the QP decided the bit rate. Ours is 1 lower
+for that size and rate, hence the first line.
+
+Of a lit room, one after the other from the same place, the snapshots look the same:
+
+| | SDK's | ours |
+|---|---|---|
+| mean red, green, blue | 89.3 85.5 85.0 | 89.9 85.7 85.5 |
+| detail, the mean second difference | 13.87 | 13.80 |
+| 1920x1080, kbit/s used | 1560 | 1707 |
+| 640x360, kbit/s used | 645 | 703 |
 
 - 15 minutes: 13502 pictures in 900 s, all of them decode, and the free memory stays the same.
 - The streamer stopped and started 5 times; then all modules unloaded, loaded and started again.
 - The time, a text and the logo are in their places in both streams and in the JPEG.
+- With no free piece of 1 MiB, as in OpenIPC/firmware#3468, the SDK's `media.ko` fails to load
+  and ours streams: 2 + 0.5 Mbit/s, and 4 + 1 Mbit/s at a constant rate, without a bad picture.
+  The streamer was also stopped and started twice in that state.
+- At 10 + 4 Mbit/s the CPU is at its limit and the streams break, with the SDK's modules too.
 - Our `hal.ko` and `hw_crypto.ko` stream with the SDK's `media.ko`, too.
 
 The kernel there was older than OpenIPC's GPIO code for this chip (OpenIPC/linux#491) and lacked
@@ -189,7 +207,7 @@ modules and for ours.
 
 ### Not tested
 
-- The picture of a lit scene: its colours, and the exposure and white balance loop at work.
+- Daylight, and the exposure and white balance loop while the light changes.
 - Suspend and resume of the whole camera, fields from an interlaced sensor, and B pictures: the
   commands are compared, no picture was made.
 - The statistics' locking against an interrupt in the middle of it.

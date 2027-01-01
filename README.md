@@ -3,8 +3,8 @@
 Open kernel modules for Goke GK710x IP camera SoCs, to replace the SDK's
 binary ones one at a time, for [OpenIPC](https://openipc.org/).
 
-One GK7102C-A camera has streamed with all three modules, in a dark room, so
-nobody has judged its picture yet: see [docs/media.md](docs/media.md#on-a-camera).
+One GK7102C-A camera has streamed with all three modules, and its picture is
+the same as with the SDK's: see [docs/media.md](docs/media.md#on-a-camera).
 
 ## What is here
 
@@ -28,7 +28,8 @@ The SDK's `media.ko` needs contiguous buffers of 1 MiB and 512 KiB to unpack
 the firmware, which a camera with 36 MiB for Linux often does not have once it has
 run for a while
 ([OpenIPC/firmware#3468](https://github.com/OpenIPC/firmware/issues/3468)).
-`hal.ko` unpacks it a page at a time when it is inserted:
+Our `hal.ko` unpacks it a page at a time when it is inserted, and our `media.ko` needs no
+piece of more than 128 KiB:
 
 ```sh
 insmod hal.ko fw_key=$(cat /path/to/key)
