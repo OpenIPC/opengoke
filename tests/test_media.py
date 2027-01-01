@@ -305,6 +305,14 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
                     total += 1
             bitrates(rng, sides)
             settings(rng, new(), calls)
+            formats(rng, new(), calls)
+            for theme in THEMES:
+                sides = new()
+                for cmd, arg in themed(rng, theme, calls):
+                    got = [s.ioctl(cmd, arg) for s in sides]
+                    if 'crashes' in str(got[0][0]): break
+                    compare(*got, 'start with %s, %08x' % (theme, cmd))
+                else: compare(*(s.frames(5) for s in sides), 'start with ' + theme)
             sides = new()
         start = calls[:len(calls) if n % 3 == 0 else rng.randrange(20, len(calls))]
         if n % 3 == 1:
@@ -312,16 +320,7 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
             start = [(c, vary(rng, c, a) if c in FIELDS and isinstance(a, bytes) and rng.random() < often else a) for c, a in calls]
             edits = [(o, rng.choice(v).to_bytes(size, 'little')) for o, size, v in rng.sample(CAPABILITY, rng.choice((0, 1, 1, 2)))]
             w, h = rng.choice(SENSORS)
-            # some things take the same in several structures
-            theme = rng.choice((None, None, 'B pictures', 'turned', 'turned'))
-            m, flip = rng.choice((2, 2, 4)), rng.randrange(8)
-            def themed(c, a):
-                if theme == 'B pictures' and c == 0x40047673: return a[:20] + bytes([m, m, m, m]) + a[24:36] + bytes([9] * 4) + a[40:]
-                if theme == 'B pictures' and c == 0x4004653F: return a[:44] + bytes([m, 0, 32, 0, 1, rng.choice((0, 1, 6, 7))]) + a[50:]
-                if theme == 'turned' and c == 0x40047673: return a[:44] + struct.pack('<8I', *[2048] * 8) + a[76:]
-                if theme == 'turned' and c == 0x4004653F: return a[:59] + bytes([a[59] & ~7 | flip]) + a[60:]
-                return a
-            start = [(c, themed(c, a)) for c, a in start]
+            start = themed(rng, rng.choice((None, None, 'B pictures', 'turned', 'turned', 'channels', 'channels')), start)
             size = [struct.pack('<2H', *x) for x in ((1280, 720), (w, h & ~7))]
             start = [(c, a.replace(*size) if c in FIELDS and isinstance(a, bytes) else a) for c, a in start]
             edits.append((280, struct.pack('<2H', w, h)))
@@ -395,6 +394,63 @@ def bitrates(rng, sides):
     print('QP for a bit rate: at most %d apart, %s' % (worst, where))
 
 
+THEMES = 'B pictures', 'turned', 'channels'
+
+
+def themed(rng, theme, calls):
+    """A start with something in it that takes the same in several structures."""
+    m, flip, last = rng.choice((2, 2, 4)), rng.randrange(8), rng.choice((0, 1, 1))
+    small = [struct.pack('<2H', *rng.choice(((640, 360), (480, 272), (320, 180), (656, 368)))) for _ in range(2)]
+    def change(c, a):
+        if theme == 'B pictures':
+            if c == 0x40047673: return a[:20] + bytes([m, m, m, m]) + a[24:36] + bytes([9] * 4) + a[40:]
+            if c == 0x4004653F: return a[:44] + bytes([m, 0, 32, 0, 1, rng.choice((0, 1, 6, 7))]) + a[50:]
+        if theme == 'turned':
+            if c == 0x40047673: return a[:44] + struct.pack('<8I', *[2048] * 8) + a[76:]
+            if c == 0x4004653F: return a[:59] + bytes([a[59] & ~7 | flip]) + a[60:]
+        if theme == 'channels':         # all four, and streams from the last two
+            if c == 0x40047673: return a[:8] + struct.pack('<4H', 656, 368, *rng.choice(((656, 368), (640, 360)))) + a[16:]
+            if c == 0x40047683: return struct.pack('<4I', 1, 1, 1, last)
+            if c == 0x40047687: return a[:16] + b''.join(x + struct.pack('<3H', 1280, 720, 0) for x in small) + a[36:]
+            if c == 0x40046528 and a[0] > 1:
+                i = 2 + rng.choice((0, last))
+                return a[:5] + bytes([i]) + a[6:8] + small[i - 2] + bytes(4)
+        return a
+    return [(c, change(c, a)) for c, a in calls]
+
+
+def formats(rng, sides, calls):
+    """The channels' sizes, set in each of the four ways, while nothing runs, in the
+    preview and while there are streams, and then read back."""
+    taken = {}
+    def some():
+        for _ in range(60):
+            w, h = rng.choice(((1280, 720), (1280, 704), (1264, 720), (1288, 720), (640, 360), (704, 576), (320, 180), (320, 240), (480, 272), (720, 404), (0, 0)))
+            iw, ih = rng.choice(((1280, 720), (1280, 720), (1280, 704), (640, 360), (960, 540), (1282, 720), (62, 20)))
+            x, y = rng.choice(((0, 0), (0, 0), (64, 32), (320, 180), (2, 4), (1, 0), (0, 2)))
+            i = rng.randrange(4)
+            cmd = rng.choice((0x40047685, 0x40047685, 0x40047687, 0x40047691, 0x4004768F))
+            arg = (struct.pack('<I6H4B', 1 << i, w, h, iw, ih, x, y, 0, 0, 0, 0) if cmd in (0x40047685, 0x40047691) else
+                   struct.pack('<5I', i, iw, ih, x, y) if cmd == 0x4004768F else
+                   struct.pack('<3H', *rng.choice(((1280, 720), (1280, 704))), 0) +
+                   b''.join(struct.pack('<5H', *rng.choice(((640, 360), (480, 272), (0, 0))), *rng.choice(((1280, 720), (1280, 704), (640, 360))), 0) for _ in range(3)) + bytes(4))
+            what = 'format %08x %s' % (cmd, arg.hex())
+            got = [s.ioctl(cmd, arg) for s in sides]
+            compare(*got, what)
+            if not got[0][0]: taken[cmd] = taken.get(cmd, 0) + 1
+            compare(*(s.ioctl(0x80047688, bytes(40)) for s in sides), what + ', and back')
+            compare(*(s.ioctl(0xC0047690, struct.pack('<I', i) + bytes(16)) for s in sides), what + ', and the window')
+            if rng.random() < .3: compare(*(s.frames(2) for s in sides), what)
+    for cmd, arg in calls:
+        if cmd == 0x7681: some()
+        for s in sides: s.ioctl(cmd, arg)
+        if cmd == 0x7681: some()
+        if cmd == 0x40046541:
+            some()
+            break
+    print('formats taken:', ', '.join('%08x %d' % x for x in sorted(taken.items())))
+
+
 def settings(rng, sides, calls):
     """Settings of streams that run, all of them within their limits: what becomes of each."""
     types = [struct.pack('<4I', 1, a, b, c) for a in (0, 1) for b in (0, 1, 2) for c in (0, 1, 2)]
@@ -409,6 +465,7 @@ def settings(rng, sides, calls):
             for t in types + [arg]:
                 both(cmd, t, 'channel types ' + t.hex())
                 both(0x80047684, bytes(16), 'channel types ' + t.hex())
+                both(0x80047674, bytes(136), 'channel types ' + t.hex())
     low = lambda *limits: bytes(rng.randint(a, b) for a, b in limits)
     qp = lambda: bytes(sorted(rng.randbytes(2), key=lambda x: x % 52))
     for i in range(60):

@@ -146,9 +146,12 @@ made-up sensor. `tests/test_image.py` gives every image setting its tables, lets
 arrive, and changes the state and the sensor on the way; the memory written back for the DSP
 is compared too.
 
-How much they notice: of 60 copies of our `media.ko`, each with one branch, store or constant
-changed, up to 15 rounds caught 50. The other ten were looked at. Most do the same as before,
-such as a cache line more written back, and one was a gap that has a test now.
+How much they notice: of 80 copies of our `media.ko`, each with one branch, store or constant
+changed, short runs of the three tests caught 56. The other 24 were looked at. Some showed
+that the tests did not use channels 2 and 3, set a format, or read a setting back, which they
+do now. Of the rest most do the same as before, such as one more cache line written back; not
+covered are `/dev/gk_fw` and refusals that need a picture wider than 2560 or channels without
+any memory.
 
 On the QEMU model OpenIPC's GK7102C-A image runs with it, also with a kernel that checks for
 sleeping in atomic context: both H.264 streams decode, the JPEG and the overlays are right,
