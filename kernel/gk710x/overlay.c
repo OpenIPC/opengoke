@@ -18,8 +18,8 @@
 #define CLUT_SIZE		1024
 #define WIDTH_MAX		2560
 
-/* struct vi_capability.info: 1 if the sensor is interlaced */
-#define INFO_FORMAT		8
+/* what each stream has */
+static struct overlay overlays[MEDIA_STREAMS] = { { 1 }, { 2 }, { 4 }, { 8 } };
 
 struct overlay_cmd {
 	u32 stream;
@@ -48,7 +48,7 @@ static int overlay_stream(u32 streams)
 	return -EINVAL;
 }
 
-static bool overlay_area_valid(const struct media_file *file,
+static bool overlay_area_valid(const struct media_map *map,
 			       const struct media_stream *stream,
 			       const struct overlay_area *a)
 {
@@ -61,16 +61,16 @@ static bool overlay_area_valid(const struct media_file *file,
 	       !(a->width & 1) && !(a->height & 3) &&
 	       a->x + a->width <= stream->width &&
 	       a->y + a->height <= stream->height &&
-	       a->picture >= file->overlay_start &&
-	       a->picture <= file->overlay_end &&
-	       size <= file->overlay_end - a->picture;
+	       a->picture >= map->start &&
+	       a->picture <= map->end &&
+	       size <= map->end - a->picture;
 }
 
 static int overlay_set(struct media_file *file, const void __user *user)
 {
-	struct media_subsystems *sub = file->sub;
-	struct media_encoder *encoder = sub->encoder;
+	const struct media_map *map = &file->map[MAP_OVERLAY];
 	struct overlay_cmd cmd = { 0 };
+	const u32 memory = DSP_ADDR(virt_to_phys(media.memory.overlay));
 	struct overlay overlay;
 	int i, n = 0, stream;
 	u32 clut;
@@ -78,36 +78,28 @@ static int overlay_set(struct media_file *file, const void __user *user)
 	BUILD_BUG_ON(sizeof(overlay) != 80);
 	BUILD_BUG_ON(sizeof(cmd) != 64);
 
-	if (!encoder)
-		return -EAGAIN;
 	if (copy_from_user(&overlay, user, sizeof(overlay)))
 		return -EFAULT;
-	if (!file->overlay_start || !sub->memory)
+	if (!map->start)
 		return -EAGAIN;
 	stream = overlay_stream(overlay.streams);
-	if (stream < 0 || !sub->overlay[stream])
-		return -EINVAL;
+	if (stream < 0)
+		return stream;
 
-	if (encoder->config->mixer[0] == 1)
-		cmd.mixer = 0;
-	else if (encoder->config->mixer[1] == 1)
-		cmd.mixer = 1;
-	else
-		return -EINVAL;
 	cmd.stream = stream;
-	cmd.interlaced = sub->vi->info->cap.info[INFO_FORMAT] == 1;
+	cmd.mixer = MIXER;
+	cmd.interlaced = media.info.cap.format == VI_INTERLACED;
 
 	for (i = 0; overlay.on && i < OVERLAY_AREAS; i++) {
 		const struct overlay_area *a = &overlay.area[i];
 
 		if (!a->on)
 			continue;
-		if (!overlay_area_valid(file, &encoder->stream[stream], a))
+		if (!overlay_area_valid(map, &venc_streams[stream], a))
 			return -EINVAL;
 		clut = a->clut * CLUT_SIZE;
-		cmd.clut[n] = DSP_ADDR(sub->memory->overlay + clut);
-		cmd.picture[n] = DSP_ADDR(sub->memory->overlay + a->picture -
-					  file->overlay_start);
+		cmd.clut[n] = memory + clut;
+		cmd.picture[n] = memory + a->picture - map->start;
 		cmd.pitch[n] = a->pitch;
 		cmd.x[n] = a->x;
 		cmd.y[n] = a->y;
@@ -116,18 +108,20 @@ static int overlay_set(struct media_file *file, const void __user *user)
 		n++;
 		gk_cache_clean_range((void *)(a->picture & ~31),
 				     (a->picture & 31) + a->pitch * a->height);
-		gk_cache_clean_range((void *)file->overlay_start + clut,
+		gk_cache_clean_range((void *)map->start + clut,
 				     CLUT_SIZE);
 	}
+	if (!system_active())
+		return -EAGAIN;		/* hal.ko has no place for the command */
 	cmd.on = !!overlay.on;
 	cmd.areas = n;
 	HAL_DSP_Write(DSP_OVERLAY, &cmd);
-	*sub->overlay[stream] = overlay;
+	overlays[stream] = overlay;
 	return 0;
 }
 
 /* The user says which stream's in the first word of it. */
-static int overlay_get(struct media_subsystems *sub, void __user *user)
+static int overlay_get(void __user *user)
 {
 	u32 streams;
 	int stream;
@@ -135,9 +129,9 @@ static int overlay_get(struct media_subsystems *sub, void __user *user)
 	if (get_user(streams, (u32 __user *)user))
 		return -EFAULT;
 	stream = overlay_stream(streams);
-	if (stream < 0 || !sub->overlay[stream])
-		return -EINVAL;
-	if (copy_to_user(user, sub->overlay[stream], sizeof(struct overlay)))
+	if (stream < 0)
+		return stream;
+	if (copy_to_user(user, &overlays[stream], sizeof(overlays[stream])))
 		return -EFAULT;
 	return 0;
 }
@@ -149,7 +143,7 @@ int REGION_OVERLAY_Ioctl(struct media_file *file, unsigned int cmd,
 	case 0x40046f00:
 		return overlay_set(file, (void __user *)arg);
 	case 0xc0046f01:
-		return overlay_get(file->sub, (void __user *)arg);
+		return overlay_get((void __user *)arg);
 	}
 	return -ENOIOCTLCMD;
 }

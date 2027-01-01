@@ -31,8 +31,7 @@ class Later:
 
 
 class Module:
-    """One module, or several that link against the ones before them. In
-    "media.ko+vi.o" the functions of vi.o replace those of media.ko."""
+    """One module, or several that link against the ones before them."""
     def __init__(self, path, imports=None):
         self.uc = uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         uc.reg_write(A.UC_ARM_REG_CPSR, 0x13)          # SVC, interrupts on
@@ -45,10 +44,7 @@ class Module:
         self.stubs, self.sym = {}, {}
         self.at, self.later, self.inits = BASE, None, []
         for p in [path] if isinstance(path, str) else path:
-            whole, *parts = p.split('+')
-            self._load(whole)
-            theirs = {n: self.local[n] for n in self.functions}
-            for part in parts: self._swap(part, theirs)
+            self._load(p)
         self.hook = uc.hook_add(UC_HOOK_CODE, self._stub, begin=STUB, end=STUB + 0xFFFFF)
         self.quiet = False
         self.litter = None      # bytes to leave on the free stack whenever an import is called
@@ -83,8 +79,6 @@ class Module:
         self.at = at
         st = e.get_section_by_name('.symtab')
         addr = []
-        self.functions = {s.name for s in st.iter_symbols()
-                          if s['st_info']['type'] == 'STT_FUNC' and s['st_shndx'] != 'SHN_UNDEF'}
         for s in st.iter_symbols():
             if s['st_shndx'] == 'SHN_UNDEF':
                 a = (self.sym.get(s.name) or self._import(s.name)) if s.name else 0
@@ -115,13 +109,6 @@ class Module:
                 elif t == 42: v = v & 0x80000000 | (v + S - p) & 0x7FFFFFFF   # PREL31
                 elif t != 40: raise NotImplementedError('relocation %d' % t)   # V4BX
                 self.w32(p, v)
-
-    def _swap(self, path, theirs):
-        """Let an object file's functions take the place of the module's."""
-        self._load(path)
-        self.inits.pop()
-        for n in self.functions & theirs.keys():
-            self.w32(theirs[n], 0xEA000000 | (self.local[n] - theirs[n] - 8 >> 2) & 0xFFFFFF)   # b
 
     def _import(self, name):
         for a, n in self.stubs.items():

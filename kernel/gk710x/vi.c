@@ -187,12 +187,6 @@ static const struct {
 	{ ICORE_SENSOR_VSYNC_IRQ,	vi_vsync_irq,	   "sensor vsync" },
 };
 
-void VI_IRQ_Get_IRQ_Counter(u32 *count)
-{
-	if (vi.up)
-		*count = vi.frames;
-}
-
 /* ---- the SoC's side ---------------------------------------------------------- */
 
 static void vi_set_format(const struct vi_format *f)
@@ -506,9 +500,9 @@ EXPORT_SYMBOL(VI_CORE_Source_Cmd);
 /* ---- /dev/gk_video -------------------------------------------------------------- */
 
 /* After a change of the sensor's mode; "ret" is how that went. */
-static int vi_refresh(struct media_file *file, int ret)
+static int vi_refresh(int ret)
 {
-	struct vi_info *info = file->sub->vi->info;
+	struct vi_info *info = &media.info;
 	struct vi_capability cap;
 
 	BUILD_BUG_ON(sizeof(cap) != 408);
@@ -562,10 +556,9 @@ static const struct vi_ioctl {
 	{ 0x8004731a, VI_SOURCE_GET_NAME, 32 },
 };
 
-static int vi_simple_ioctl(struct media_file *file, const struct vi_ioctl *c,
-			   unsigned long arg)
+static int vi_simple_ioctl(const struct vi_ioctl *c, unsigned long arg)
 {
-	struct vi_info *info = file->sub->vi->info;
+	struct vi_info *info = &media.info;
 	void __user *user = (void __user *)arg;
 	u32 value = arg;
 	u8 buf[68] __aligned(4);
@@ -582,7 +575,7 @@ static int vi_simple_ioctl(struct media_file *file, const struct vi_ioctl *c,
 	ret = VI_CORE_Source_Cmd(info->source, info->channel, c->source_cmd,
 				 c->size ? (void *)buf : &value);
 	if (c->refresh)
-		ret = vi_refresh(file, ret);
+		ret = vi_refresh(ret);
 	if (!ret && c->size && !in && copy_to_user(user, buf, c->size))
 		return -EFAULT;
 	return ret;
@@ -652,10 +645,9 @@ static int vi_give_table(struct vi_info *info, unsigned int cmd, u32 magic,
 	return ret;
 }
 
-int VI_SOURCE_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg)
+int VI_SOURCE_Ioctl(unsigned int cmd, unsigned long arg)
 {
-	struct vi_state *state = file->sub->vi;
-	struct vi_info *info = state->info;
+	struct vi_info *info = &media.info;
 	int i;
 
 	switch (cmd) {
@@ -671,18 +663,17 @@ int VI_SOURCE_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg
 		return vi_give_table(info, VI_SOURCE_DETECT, VI_TABLE_DETECT,
 				     (void __user *)arg);
 	case 0x40047303:
-		if (state->running)
+		if (media.state)
 			return -EPERM;
 	}
 	for (i = 0; i < ARRAY_SIZE(vi_ioctls); i++)
 		if (vi_ioctls[i].cmd == cmd)
-			return vi_simple_ioctl(file, &vi_ioctls[i], arg);
+			return vi_simple_ioctl(&vi_ioctls[i], arg);
 	return -ENOCMD;
 }
 
-int VI_ADAPTER_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg)
+int VI_ADAPTER_Ioctl(unsigned int cmd, unsigned long arg)
 {
-	struct vi_state *state = file->sub->vi;
 	u32 __user *user = (u32 __user *)arg;
 	u32 value;
 	int ret;
@@ -692,7 +683,7 @@ int VI_ADAPTER_Ioctl(struct media_file *file, unsigned int cmd, unsigned long ar
 		ret = VI_CORE_Adapter_Cmd(0, VI_ADAPTER_COUNT, &value);
 		return ret ? ret : put_user(value, user);
 	case 0x40046921:
-		if (state->running)
+		if (media.state)
 			return -EPERM;
 		if (get_user(value, user))
 			return -EFAULT;
@@ -700,13 +691,13 @@ int VI_ADAPTER_Ioctl(struct media_file *file, unsigned int cmd, unsigned long ar
 		if (ret)
 			return ret;
 		return VI_CORE_Adapter_Cmd(0, VI_ADAPTER_GET_SOURCE,
-					   &state->info->source);
+					   &media.info.source);
 	case 0x80046921:
-		return put_user(state->info->source, user);
+		return put_user(media.info.source, user);
 	case 0x80046922:
 		return put_user(vi.frames, user);
 	case 0x40046923:
-		return vi_refresh(file, arg);
+		return vi_refresh(arg);
 	}
 	return -ENOCMD;
 }

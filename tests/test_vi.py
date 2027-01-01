@@ -5,8 +5,7 @@
 
 test_media.py goes through /dev/gk_video and one sensor, which always wants the same
 of the input. Here sensor.ko's side of the interface is called directly, with random
-arguments, and a made-up sensor tells what reaches it. OUR-media.ko can be
-SDK-media.ko+vi.o.
+arguments, and a made-up sensor tells what reaches it.
 """
 import random
 import struct
@@ -45,8 +44,9 @@ class Direct(Side):
         k.m.imports['gk_sync_proc_hinit'] = hinit
 
     def wake(self, m, head):
-        self.woken = head - 4
-        self.k.seen.append(('wake', self.sync.index(self.woken)))
+        if head - 4 in self.sync:
+            self.woken = head - 4
+            self.k.seen.append(('wake',))
         return 0, None
 
     def sprintf(self, m, to, form, value):
@@ -107,10 +107,6 @@ class Direct(Side):
                 if a[1]: m.w32(self.src + 64, 1)
                 m.w32(t + 4, 0)
             r = 0
-        elif what == 'count':
-            m.w32(self.buf, 0x55555555)
-            m.call('VI_IRQ_Get_IRQ_Counter', self.buf)
-            r = m.r32(self.buf)
         elif what == 'sync':
             # /proc/goke/video_sync: is there something for its readers, and what
             info = self.woken
@@ -136,6 +132,7 @@ def main(hal, sensor, theirs, ours, seed=1, steps=1500):
     small = lambda n: bytes(rng.choice((0, 1, 2, 3, rng.randrange(256))) for _ in range(n))
     for i in range(int(steps)):
         x = rng.random()
+        # after a suspend the SDK's has lost interrupt 61: it puts it back from memory it never wrote
         if x < .04:
             step = ('del',) if added else ('add', rng.randbytes(1024), rng.choice((0, 0, 1)),
                                            rng.getrandbits(33) | rng.choice((0, 0xFFFFFFFF, 0xFFFFFFFF)))
@@ -145,8 +142,6 @@ def main(hal, sensor, theirs, ours, seed=1, steps=1500):
         elif x < .11 and i > int(steps) / 2: step = 'pm', rng.choice(EVENTS + [0, 5])
         elif x < .22: step = 'frames', [rng.choice((24, 59) if 'pm' in done else (24, 59, 61)) for _ in range(rng.randrange(1, 5))], rng.random() < .2 and added
         elif x < .24: step = ('sync',)
-        elif x < .27 and 'pm' not in done: step = ('count',)       # after a suspend the SDK's
-        # has lost interrupt 61: it puts it back from memory it never wrote
         elif x < .60:
             cmd = rng.choice((*ADAPTER, 0x1500))
             arg = small(ADAPTER.get(cmd, 8))

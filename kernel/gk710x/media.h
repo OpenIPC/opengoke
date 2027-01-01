@@ -16,11 +16,30 @@
 
 /* the sensor and its mode; "video" and what follows is for the DSP */
 struct vi_capability {
-	u8 info[296];
+	u32 reserved;
+	u32 frame_time;			/* in 1/512000000 s */
+	u8 format;			/* enum vi_scan */
+	u8 type;
+	u8 reserved1[270];
+	u16 width;
+	u16 height;
+	u8 sensor;			/* the DSP's number for it */
+	u8 pattern;
+	u8 reserved2[2];
+	u32 reserved3;
+	u8 half_lines;			/* the input's lines are two */
+	u8 reserved4[3];
 	u32 types;			/* VI_TYPE_* */
 	u8 mode[24];
 	u16 input[42];			/* enum vi_reg */
 };
+
+enum vi_scan {
+	VI_PROGRESSIVE	= 0,
+	VI_INTERLACED	= 1,
+	VI_FRAME	= 2,		/* progressive, as sensor.ko has it */
+};
+#define VI_SENSOR_HISTOGRAM	14	/* one that gives a histogram */
 
 #define VI_TYPE_VIDEO	1
 #define VI_TYPE_STILL	2
@@ -32,62 +51,78 @@ struct vi_info {
 	struct vi_capability cap;
 };
 
-struct vi_state {
-	u32 running;			/* enum media_state; no mode changes now */
-	u32 reserved[2];
-	struct vi_info *info;
-	u32 reserved1[2];
-	u32 slices;			/* the picture is done in slices */
-};
-
 /* what the DSP is doing */
 enum media_state {
 	MEDIA_IDLE	= 0,
 	MEDIA_PREVIEW	= 1,
 	MEDIA_ENCODING	= 2,
+	MEDIA_ENC_STARTING = 7,
+	MEDIA_STARTING	= 9,
+	MEDIA_NEW	= 255,		/* idle, since the module was loaded */
 };
 
 struct media_memory {
-	u32 reserved[15];
-	u32 overlay;			/* the physical address */
+	u32 bits;			/* the encoder's output, physical */
+	u32 bits_size;
+	u32 dsp;			/* the DSP's own */
+	u32 dsp_size;
+	void *overlay;
+	void *roi;			/* each stream's areas of interest */
+};
+
+#define OVERLAY_MEMORY	0x100000
+#define ROI_MEMORY	0x80000
+
+enum stream_type {
+	STREAM_H264	= 1,
+	STREAM_MJPEG	= 2,
 };
 
 struct media_stream {
-	u16 reserved[4];
+	u32 bit;
+	u8 type;
+	u8 channel;			/* that it is made from */
+	u16 reserved;
 	u16 width;
 	u16 height;
-	u16 reserved1[2];
-};
-
-struct media_config {
-	u16 mixer[2];			/* the one that puts in the overlays */
-};
-
-struct media_encoder {
-	u32 reserved[15];
-	struct media_stream *stream;
-	u32 reserved1[8];
-	struct media_config *config;
+	u16 x;
+	u16 y;
 };
 
 #define MEDIA_STREAMS	4
+#define MEDIA_CHANNELS	4
+#define MIXER		1		/* the DSP's for overlays */
 
-struct media_subsystems {
-	struct media_memory *memory;
-	struct media_encoder *encoder;
-	struct vi_state *vi;
-	u32 reserved;
-	struct overlay *overlay[MEDIA_STREAMS];	/* what each stream has */
+/* All that the parts share, under "lock" */
+extern struct media {
+	struct mutex lock;		/* held during an ioctl */
+	enum media_state state;
+	bool previewed;			/* since the module was loaded */
+	bool slices;			/* the picture is done in slices */
+	struct vi_info info;
+	struct media_memory memory;
+} media;
+
+/* memory the user can have in his address space */
+enum media_map_id {
+	MAP_NONE,
+	MAP_BITS,
+	MAP_DSP,
+	MAP_OVERLAY,
+	MAP_ROI,
+	MAP_MOTION,
+	MAPS,
 };
 
 /* of an open /dev/gk_video */
 struct media_file {
-	u8 reserved[52];
-	unsigned long overlay_start;	/* where the user has the overlay memory */
-	unsigned long overlay_end;
-	u8 reserved1[88];
-	struct mutex *lock;		/* held during an ioctl */
-	struct media_subsystems *sub;
+	struct file *file;
+	struct media_map {
+		unsigned long start;
+		unsigned long end;
+		unsigned int users;
+	} map[MAPS];
+	enum media_map_id mapping;	/* what mmap() is for */
 };
 
 /* ---- video input --------------------------------------------------------- */
@@ -203,9 +238,8 @@ int VI_CORE_Del_Source(struct vi_source *src);
 int VI_CORE_Source_Cmd(int id, int channel, unsigned int cmd, void *arg);
 int VI_CORE_Adapter_Cmd(int id, unsigned int cmd, void *arg);
 int VI_CORE_Pm(u32 event);
-void VI_IRQ_Get_IRQ_Counter(u32 *count);
-int VI_SOURCE_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg);
-int VI_ADAPTER_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg);
+int VI_SOURCE_Ioctl(unsigned int cmd, unsigned long arg);
+int VI_ADAPTER_Ioctl(unsigned int cmd, unsigned long arg);
 
 /* ---- image processing ------------------------------------------------------- */
 
@@ -218,7 +252,7 @@ struct isp_motion_memory {
 
 int ISP_Init(void);
 void ISP_Exit(void);
-int ISP_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg);
+int ISP_Ioctl(unsigned int cmd, unsigned long arg);
 int gk_get_idx_tabs_mem(struct isp_motion_memory *mem);
 /* from the DSP's message of a frame; the addresses are the DSP's */
 int ISP_RGB_PtrSet(u32 addr);
@@ -252,7 +286,35 @@ struct overlay {
 int REGION_OVERLAY_Ioctl(struct media_file *file, unsigned int cmd,
 			 unsigned long arg);
 
+/* ---- the kernel's, which has no header for them ------------------------------ */
+
+int gk_set_ircut(u32 mode);
+int gk_set_sensor_gpio(u32 mode);
+
 /* ---- hal.ko ------------------------------------------------------------------ */
+
+struct fw_info;
+struct fw_version;
+
+#define FW_VERSION_SIZE	12
+
+int HAL_DSP_Init(void);
+int HAL_DSP_Boot(int mode);
+int HAL_DSP_Suspend(void);
+int HAL_DSP_SystemEvent(u32 event);
+int HAL_DSP_IsEncToDec(void);
+void HAL_DSP_WaitCmdqEmpty(void);
+void HAL_DSP_SetTemporalFilter(u32 mode);
+void HAL_DSP_StartDefaultCmd(void);
+void HAL_DSP_EndDefaultCmd(void);
+void HAL_DSP_StartCmdblk(void);
+void HAL_DSP_EndCmdblk(void);
+void *HAL_DSP2_Irq(void);
+u32 HAL_DSP_GetInitDataVirt(void);
+struct fw_info *HAL_Get_FwInfo(void);
+struct fw_version *HAL_DSP_GetFwVersion(void);
+int GK_DSP_LogInit(void);
+void GK_DSP_LogExit(void);
 
 void HAL_DSP_AdapterReset(void);
 void HAL_DSP_Write(u32 number, const void *arg);
@@ -295,6 +357,137 @@ ISP_CMD(VpsParameterSetup);
 
 /* ---- system ---------------------------------------------------------------- */
 
+enum channel_type {
+	CHANNEL_OFF	= 0,
+	CHANNEL_ENCODE	= 1,
+	CHANNEL_DISPLAY	= 2,
+};
+
+/* One of the four pictures the DSP scales the video to. */
+struct channel {
+	u32 type;
+	struct channel_format {
+		u32 bit;
+		u16 width;
+		u16 height;
+		u16 in_width;		/* the part of the video, or of the */
+		u16 in_height;		/* first channel's picture, scaled */
+		u16 x;
+		u16 y;
+		u8 deinterlace;
+		u8 progressive_only;
+		u16 reserved;
+	} format;
+	u16 width_max;			/* of the hardware */
+	u16 height_max;
+	u32 zoom_in_max;
+	u32 zoom_out_max;
+	u32 streams;			/* that are being encoded from it */
+};
+
+/* What the DSP has to have memory for. */
+struct media_limits {
+	struct media_size {
+		u16 width;
+		u16 height;
+	} channel[MEDIA_CHANNELS];
+	u32 reserved;
+	u8 gop_m[MEDIA_STREAMS];
+	u32 reserved1;
+	u8 gop_n[MEDIA_STREAMS];
+	u32 reserved2;
+	u8 references[MEDIA_STREAMS];
+	u32 reserved3;
+	struct {
+		u32 width;
+		u32 height;
+	} stream[MEDIA_STREAMS];
+	u32 reserved4[8];
+	u8 denoise;			/* in time */
+	u8 streams;
+	u8 channels;
+	u8 reserved5;
+	u32 cavlc_rate;
+	u8 high_resolution;
+	u8 reserved6[2];
+	u8 no_oversampling;
+	u8 hd_sdi;
+	u8 denoise_mode;
+	u8 one_buffer;
+	u8 reserved7[2];		/* go to the DSP */
+	u8 reencode[MEDIA_STREAMS];
+	u8 reserved8[4];
+	u8 reserved9;			/* goes to the DSP */
+	u8 reserved10[2];
+};
+
+/* A message of the DSP; it sends one with each interrupt. The addresses are
+ * the DSP's. */
+struct dsp_msg {
+	u32 mode;			/* 0: encoder */
+	u32 number;
+	u32 reserved[2];
+	u32 cfa_statistics;
+	u32 reserved1[9];
+	u32 histogram;
+	u32 reserved2[3];
+	u32 main_picture;		/* 0 until there is one */
+	u32 reserved3[5];
+	u32 h264_frames;
+	u32 reserved4[4];
+	u32 state;			/* enum dsp_state */
+	u16 running;
+	u16 started;
+	u32 reserved5;
+	u32 limit;			/* enum dsp_limit */
+	u32 histogram_count;
+	u32 reserved6[2];
+	u32 rgb_statistics;
+	u32 reserved7;
+	struct {
+		u8 running;
+		u8 reserved;
+	} stream[MEDIA_STREAMS];
+	u32 reserved8[5];
+	u32 mjpeg_frames;
+};
+
+enum dsp_state {
+	DSP_PREVIEW	= 0,
+	DSP_ENCODING	= 1,
+	DSP_TIMER	= 6,
+	DSP_OFF		= 7,
+};
+
+extern struct channel system_channels[MEDIA_CHANNELS];
+extern struct media_limits system_limits;
+
+int system_init(void);
+void system_exit(void);
+int system_ioctl(unsigned int cmd, unsigned long arg);
 int SYS_Get_ChipID(void);
+u8 system_capture_id(unsigned int channel);
+bool system_fields(const struct channel *c);
+bool system_field_pairs(const struct channel *c);
+u32 system_dsp_limit(void);
+bool system_active(void);
+int system_wait_frames(unsigned int n);
+int system_wait_stream(unsigned int stream, bool running);
+
+/* ---- encoder ---------------------------------------------------------------- */
+
+extern struct media_stream venc_streams[MEDIA_STREAMS];
+
+#define VENC_ALL	15
+
+int venc_init(void);
+void venc_exit(void);
+int venc_ioctl(struct media_file *file, unsigned int cmd, unsigned long arg);
+/* from the DSP's interrupt */
+void venc_stream_idle(unsigned int stream);
+void venc_message(const struct dsp_msg *msg);
+void venc_preview_started(void);
+int venc_stop(u32 streams);
+void venc_get_ring(u32 *addr, u32 *size);
 
 #endif

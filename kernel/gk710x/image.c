@@ -35,10 +35,6 @@
 
 #define FIXED_PATTERN_MAX	0xb6400		/* a bit for a pixel, and more */
 
-/* struct vi_capability.info: a sensor with a histogram of its own */
-#define INFO_HISTOGRAM		284
-#define INFO_HISTOGRAM_ON	14
-
 enum isp_table {
 	NO_TABLE,
 	RGB, CFA,
@@ -507,13 +503,13 @@ static int isp_give_cfa_slice(u8 *cfa, void __user *user)
 	return 0;
 }
 
-static int isp_give_cfa(struct vi_state *vi, u8 *cfa, void __user *user)
+static int isp_give_cfa(u8 *cfa, void __user *user)
 {
 	u8 *next = cfa + CFA_SIZE;
 	int ret;
 
 	gk_cache_inv_range(cfa, CFA_SIZE);
-	if (!vi->slices) {
+	if (!media.slices) {
 		cfa[CFA_COUNT] = 1;
 		return copy_to_user(user, cfa, CFA_SIZE) ? -EFAULT : 0;
 	}
@@ -542,13 +538,12 @@ static int isp_give_histogram(void *histogram, u32 count, void __user *user)
 }
 
 /* Wait for a frame's statistics. */
-static int isp_get_statistics(struct media_file *file, void __user *user)
+static int isp_get_statistics(void __user *user)
 {
 	struct {
 		u8 __user *rgb_there, *cfa_there, *histogram_there;
 		void __user *rgb, *cfa, *histogram;
 	} to;
-	struct vi_state *vi = file->sub->vi;
 	void *rgb, *cfa, *histogram;
 	unsigned long flags;
 	u32 count;
@@ -564,9 +559,9 @@ static int isp_get_statistics(struct media_file *file, void __user *user)
 		return -EFAULT;
 
 	INIT_COMPLETION(isp.ready);
-	mutex_unlock(file->lock);
+	mutex_unlock(&media.lock);
 	ret = wait_for_completion_interruptible(&isp.ready);
-	mutex_lock(file->lock);
+	mutex_lock(&media.lock);
 	if (ret)
 		return -EINTR;
 
@@ -583,9 +578,9 @@ static int isp_get_statistics(struct media_file *file, void __user *user)
 		    put_user(1, to.rgb_there))
 			return -EFAULT;
 	}
-	if (cfa && (isp_give_cfa(vi, cfa, to.cfa) || put_user(1, to.cfa_there)))
+	if (cfa && (isp_give_cfa(cfa, to.cfa) || put_user(1, to.cfa_there)))
 		return -EFAULT;
-	if (histogram && vi->info->cap.info[INFO_HISTOGRAM] == INFO_HISTOGRAM_ON &&
+	if (histogram && media.info.cap.sensor == VI_SENSOR_HISTOGRAM &&
 	    (isp_give_histogram(histogram, count, to.histogram) ||
 	     put_user(1, to.histogram_there)))
 		return -EFAULT;
@@ -594,7 +589,7 @@ static int isp_get_statistics(struct media_file *file, void __user *user)
 
 /* ---- /dev/gk_video -------------------------------------------------------------------- */
 
-int ISP_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg)
+int ISP_Ioctl(unsigned int cmd, unsigned long arg)
 {
 	void __user *user = (void __user *)arg;
 	u32 noise_filter[2] = { 0, arg };
@@ -602,7 +597,7 @@ int ISP_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg)
 
 	switch (cmd) {
 	case 0x80047001:
-		return isp_get_statistics(file, user);
+		return isp_get_statistics(user);
 	case 0x8004701f:		/* do not let a reader wait any longer */
 		isp.frames = 0xffff;
 		return ISP_STATISTIC_Ready();
@@ -615,9 +610,9 @@ int ISP_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg)
 	if (cmd >> 8 != 0x400470)
 		return -ENOIOCTLCMD;
 
-	switch (file->sub->vi->running) {
-	case MEDIA_PREVIEW: case MEDIA_ENCODING:
-	case 7: case 8: case 9:		/* the decoder's */
+	switch (media.state) {
+	case MEDIA_STARTING: case MEDIA_PREVIEW:
+	case MEDIA_ENC_STARTING: case MEDIA_ENCODING:
 		break;
 	default:
 		return -EPERM;

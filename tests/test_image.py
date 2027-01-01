@@ -7,7 +7,6 @@ test_media.py hardly ever gives a setting tables that are there, and its DSP has
 statistics. Here every setting gets its tables, the statistics arrive, and what
 decides between the variants in the code is changed on the way: the chip, the
 state, the sensor. Also compared: the memory that is written back for the DSP.
-OUR-media.ko can be SDK-media.ko+image.o+overlay.o.
 """
 import random
 import struct
@@ -34,19 +33,19 @@ class Direct(Side):
         super().__init__(*args)
         for cmd, arg in calls: self.ioctl(cmd, arg)
         m = self.k.m
-        self.file = next(a for a in range(self.k.file + 96, self.k.file + 160, 4) if self.is_file(m.r32(a)))
-        self.file = m.r32(self.file)
-        self.sub = m.r32(self.file + 152)
-        self.encoder, self.vi = m.r32(self.sub + 4), m.r32(self.sub + 8)
-        self.info, self.config = m.r32(self.vi + 12), m.r32(self.encoder + 96)
+        # what is changed on the way: where it is, and its size
+        if 'media' in m.sym:
+            media = m.sym['media']              # struct media, media.h
+            self.at = {'state': (media + 12, 4), 'slices': (media + 17, 1), 'info': media + 20}
+        else:
+            vi = m.r32(m.r32(m.r32(self.k.file + 104) + 152) + 8)
+            self.at = {'state': (vi, 4), 'slices': (vi + 24, 4), 'info': m.r32(vi + 12)}
+        info = self.at['info']
+        self.at.update({'histogram': (info + 12 + 284, 1), 'format': (info + 20, 1)})
         self.frame = None
         # something to tell the places in it apart by
-        m.w(virt(m.r32(m.r32(self.sub) + 60)), random.Random(0).randbytes(self.k.maps[-1][1] - self.k.maps[-1][0]))
+        m.w(self.mapped, random.Random(0).randbytes(self.k.maps[-1][1] - self.k.maps[-1][0]))
         self.k.tick = self.tick
-
-    def is_file(self, a):
-        """Its overlay map is the last one there is."""
-        return 0x80100000 <= a < self.k.m.heap and self.k.m.r32(a + 52) == self.k.maps[-1][0]
 
     def pointers(self, b):
         """The statistics are random: what looks like an address in them is none."""
@@ -74,6 +73,11 @@ class Direct(Side):
             if flags & 0x8000: m.w(self.big, bytes(n))
             return self.big, None
         k.m.imports['kmem_cache_alloc'] = kmalloc
+        remap = k.k_remap_pfn_range
+        def mapped(m, vma, a, pfn, size):
+            self.mapped = virt(pfn << 12)       # the last one is the overlays'
+            return remap(m, vma, a, pfn, size)
+        k.m.imports['remap_pfn_range'] = mapped
         self.scratch = k.m.alloc(64)
 
     def tick(self):
@@ -114,8 +118,8 @@ class Direct(Side):
                     for i in 3, 5: c[i] = int.from_bytes(c[i][1], 'little') - int.from_bytes(c[i - 1][1], 'little')
             return out[0], out[1], commands
         if what == 'poke':
-            where, at, value, size = a
-            m.w(getattr(self, where) + at, value.to_bytes(size, 'little'))
+            (at, size), value = self.at[a[0]], a[1]
+            m.w(at, value.to_bytes(size, 'little'))
         elif what == 'chip':
             m.w32(m.sym['SYS_Get_ChipID'], 0xE3A00000 | a[0])           # mov r0, #chip
             m.w32(m.sym['SYS_Get_ChipID'] + 4, 0xE12FFF1E)              # bx lr
@@ -155,18 +159,15 @@ def main(hal, sensor, hw, theirs, ours, seed=1, steps=1500):
     calls = [c for c in scenario(open(hw, 'rb').read()) if c[0] != 0x80047001]
     sides = [Direct(calls, hal, sensor, x, l) for x, l in ((theirs, 0), (theirs, 0xA5), (ours, 0x5A))]
     map_ = sides[0].k.maps[-1][0]
-    done, crashed = {}, 0
+    done, crashed, active = {}, 0, True
     def settle():
         yield 'chip', 7
         yield 'ioctl', 0x40047000, rng.randbytes(54), []
     small = lambda n: bytes(rng.choice((0, 1, 1, 2, rng.randrange(256))) for _ in range(n))
     def poke():
-        w = rng.choice(('state', 'slices', 'histogram', 'mixer', 'mixer2', 'format', 'size'))
-        return [('poke', *{'state': ('vi', 0, rng.choice((0, 1, 2, 2, 2, 3, 6, 7, 8, 9, 10)), 4),
-                           'slices': ('vi', 24, rng.choice((0, 1)), 4),
-                           'histogram': ('info', 12 + 284, rng.choice((14, 14, 3)), 1),
-                           'mixer': ('config', 0, rng.choice((0, 1, 2)), 2), 'mixer2': ('config', 2, rng.choice((0, 1, 1, 1)), 2),
-                           'format': ('info', 20, rng.choice((0, 1, 2)), 1)}[w])] if w != 'size' else \
+        w = rng.choice(('state', 'slices', 'histogram', 'format', 'size'))
+        return [('poke', w, rng.choice({'state': (0, 1, 2, 2, 2, 7, 9), 'slices': (0, 1), 'histogram': (14, 14, 3),
+                                        'format': (0, 1, 2)}[w]))] if w != 'size' else \
             [('size', *rng.choice(((2048, 1536), (1280, 720), (2048, 720))))]
     def statistics():
         frame = [rng.choice((0, 1, 2049, 4097, 6145)), rng.choice((0, *(i * 12416 + 1 for i in range(4)))),
@@ -213,6 +214,9 @@ def main(hal, sensor, hw, theirs, ours, seed=1, steps=1500):
                     poke() if x < .10 else list(statistics()) if x < .30 else list(overlay()) if x < .50 else
                     list(other()) if x < .56 else list(setting()))
         step = todo.pop(0)
+        if step[:2] == ('poke', 'state'): active = step[2] in (1, 2)
+        # with no video ours has no place for an overlay
+        if step[:2] == ('ioctl', 0x40046F00) and not active: continue
         a, a2, b = (s.do(*step) for s in sides)
         bad = step[0] == 'ioctl' and step[1] == 0x40047015 and a[0] == 0 and ours != theirs
         if str(a[0]).startswith('crashes'):

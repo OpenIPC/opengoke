@@ -1,29 +1,39 @@
 # media.ko
 
-What the SDK v2.1.0 `media.ko` of the GK7102C-A answers to, as a plan for replacing it.
-Written so far: the video input (`vi.c`), image processing (`image.c`) and overlays
-(`overlay.c`). The rest is still the SDK's, so there is no open `media.ko` to load yet.
+What `media.ko` of the GK7102C-A answers to, how ours differs from the SDK v2.1.0 one, and
+how the two were compared.
 
 `/dev/gk_video` takes 250 ioctls in twelve groups (`tools/ioctl-map.py media.ko` lists
 them). OpenIPC's streamer used 56 of them in a start with two H.264 streams, a JPEG one
-and overlays. Those come first; the video output and the decoder are not planned.
+and overlays.
 
-| Type | Handler | For | Accepted | Used by the streamer |
+| Type | For | The SDK's has | Ours | Used by the streamer |
 |---|---|---|---|---|
-| `v` | `SYS_Ioctl` | system: state, preview, buffers | 37 | `80047652` `40047654` `80047670` `40047673` `80047674` `4004767b` `00007681` `40047683` `80047684` `c0047686` `40047687` `4004768c` `4004768d` `4004768f` `c0047690` |
-| `s` | `VI_SOURCE_Ioctl` | sensor | 31 | `80047301` `80047302` `40047303` `80047303` `40047304` `80047304` `80047305` `40047307` `40047308` `4004730b` `80047315` `40047316` `80047319` `8004731a` |
-| `i` | `VI_ADAPTER_Ioctl` | capture adapter | 5 | `80046920` `40046921` |
-| `e` | `VENC_ENCODE_Ioctl` | encoder | 54 | `40016518` `40046528` `c004652a` `40046533` `80046537` `40046538` `4004653c` `4004653d` `c004653e` `4004653f` `c0046540` `40046541` `40046542` |
-| `d` | `VDEC_Ioctl` | decoder | 19 | none |
-| `p` | `ISP_Ioctl` | image processing | 43 | `40047000` `80047001` `40047008` `4004700a` `4004700b` `40047018` `4004701a` |
-| `o` | `REGION_OVERLAY_Ioctl` | overlays | 3 | `40046f00` |
-| `P` | `REGION_PM_Ioctl` | privacy masks | 4 | none |
-| `a` | `CAP_CAPTURE_Ioctl` | still capture | 12 | none |
-| `m` | `media_drv_ioctl` | memory maps | 18 | `80046d00` `80046d04` `80046d05` `80046d10` |
-| `$` | `VO_SOURCE_Ioctl` | video output | 22 | none |
-| `#` | `VO_SINK_Ioctl` | video output | 2 | none |
+| `v` | system: state, preview, channels | 37 | `sys.c`, but for those below | `80047652` `40047654` `80047670` `40047673` `80047674` `4004767b` `00007681` `40047683` `80047684` `c0047686` `40047687` `4004768c` `4004768d` `4004768f` `c0047690` |
+| `s` | sensor | 31 | `vi.c` | `80047301` `80047302` `40047303` `80047303` `40047304` `80047304` `80047305` `40047307` `40047308` `4004730b` `80047315` `40047316` `80047319` `8004731a` |
+| `i` | the sensor's input | 5 | `vi.c` | `80046920` `40046921` |
+| `e` | encoder | 54 | `venc.c`, but for those below | `40016518` `40046528` `c004652a` `40046533` `80046537` `40046538` `4004653c` `4004653d` `c004653e` `4004653f` `c0046540` `40046541` `40046542` |
+| `p` | image processing | 43 | `image.c` | `40047000` `80047001` `40047008` `4004700a` `4004700b` `40047018` `4004701a` |
+| `o` | overlays | 3 | `overlay.c`, without `c0046f02` | `40046f00` |
+| `m` | memory maps | 18 | `main.c`, but for those below | `80046d00` `80046d04` `80046d05` `80046d10` |
+| `d` | decoder | 19 | no | none |
+| `P` | privacy masks | 4 | no | none |
+| `a` | still capture | 12 | no | none |
+| `$` `#` | video output | 24 | no | none |
 
-`/dev/gk_fw` loads the DSP firmware, which our `hal.ko` has done by then.
+An ioctl that is not there gives `-ENOIOCTLCMD`, as an unknown one does in the SDK's.
+
+Left out because neither libadi nor libimage of the SDK has a function that uses them:
+
+- `v`: `40047607` `40047647` `40047661` `40047665` `40047671` `40047675` `400476a1` `400476a5`
+  `80047603` `80047650` `80047653` `80047672` `80047676` `800476a3`
+- `e`: `654b` `40046500` `40046501` `c0046501` `40046514` `40046515` `40046516` `80046514`
+  `40046534` `40046536` `4004654a` `4004654c` `40016546` `4004655a` `4004655c` `8004655b`
+  `4004656f` `8004650e` `8004650f` `80046547` `400465d3`
+- `m`: `80046d01` `80046d20` `6d28`
+
+Needed next to it: our `hal.ko`, which has to have loaded the DSP firmware (`fw_key`), and
+the SDK's `sensor.ko`. `/dev/gk_fw` tells of the firmware and no longer loads it.
 
 ## Seen in the SDK's module
 
@@ -31,7 +41,8 @@ and overlays. Those come first; the video output and the decoder are not planned
   bad pointer there is an oops.
 - Some replies carry kernel stack past the end of a name.
 - It takes a mutex in a tasklet, and leaves a timer running when it is unloaded.
-- Random arguments crash it in about four of ten test rounds. Ours has to refuse them.
+- Unloading it while the camera has run is an oops a moment later, because of that timer.
+- Random arguments crash it in about four of ten test rounds. Ours refuses them.
 
 ## Video input
 
@@ -79,39 +90,76 @@ Left out: `c0046f02`, which picks the overlay for the video output, and the opti
 noise reduction out of the areas of an overlay, which needs the privacy masks. OpenIPC's
 streamer does not turn it on.
 
-## Testing a replacement
+## System
 
-`tests/test_media.py` runs two builds side by side against a model of the camera
-(`tests/machine.py`) and compares what reaches the user, the registers, the sensor and the
-DSP. Either build can be the SDK's with single parts replaced: `media.ko+vi.o+image.o`.
-`tests/test_vi.py` and `tests/test_image.py` call the parts directly and reach what the
-streamer does not.
+`sys.c` starts and stops the DSP's preview, has the four channels that the sensor's picture is
+scaled to, digital zoom and lens correction, and gets the DSP's interrupt.
 
-All the parts there are, linked into the SDK's `media.ko` in the place of its own, run
-OpenIPC's GK7102C-A image on the QEMU model: both H.264 streams, the JPEG and the overlays.
-No camera has run any of it.
-`tests/streamer.txt` is the streamer's start, recorded on the QEMU model. Replayed
-against the SDK's module it gives the DSP the same 49 commands in the same order as there.
+Different on purpose:
+
+- A wait for the DSP ends after 5 s with an error. The SDK's waits for ever, in a process that
+  cannot be killed, and everybody after it waits for its lock.
+- When the DSP says that it was asked for too much, a work item stops the video. The SDK's has
+  a thread for that.
+- Channels for a display and HD-SDI are refused, as there is no video output.
+- Refused, where the SDK's goes on with it: channel types above 2, a width without a height, and a
+  grid for the lens correction that the DSP does not have.
+- The lens correction's second table is cleared for a sensor of up to 1280 pixels. The SDK's
+  leaves the last one in it.
+- On unloading the DSP is stopped before its buffers are freed.
+- `76a6`, which waits for a picture to be read out, sleeps instead of spinning.
+
+## Encoder
+
+`venc.c` has the four streams, H.264 or MJPEG, and the ring in which the DSP tells of pictures.
+
+Different on purpose:
+
+- The SDK's has a table for the QP that belongs to a bit rate and a picture size. Ours has a
+  formula, which at the table's sizes is within 1 of it, or 3 for 352x288 and smaller up to
+  4 Mbit/s. Between two sizes the SDK's takes the smaller one's QP and ours what is between:
+  for 640x360 that is up to 9 higher at the highest rates. It matters for the modes 1 to 3 of
+  `40046538`, where it is a limit for the QP.
+- The time of a picture follows the sensor's rate after that was changed, and so do the ticks in
+  `c0046540`. The SDK's keeps the rate it started with.
+- The distance of P pictures cannot change while the stream runs (`-EBUSY`): the interrupt
+  divides by it.
+- CAVLC, which the SDK's encodes on the ARM, is refused at the start.
+- A reader of pictures that is waiting when the streams stop goes on waiting, and gets the
+  first picture after the next start.
+- Stream types above 2 and channels above 3 are refused when they are set.
+
+## Testing
+
+No camera has run any of it. What was done instead:
+
+`tests/test_media.py` runs the SDK's `media.ko` and ours side by side against a model of the
+camera (`tests/machine.py`), with the same `hal.ko` and the SDK's `sensor.ko`, and compares
+after every call what reaches the user, the registers, the sensor and the DSP. A round starts
+as the streamer does (`tests/streamer.txt`, recorded on the QEMU model), with other sizes,
+channels, rates and sensors, and goes on with random calls, frames and suspends.
+Some 300 seeds of three rounds gave the same. What ours refuses and the SDK's does not
+(`refused()` there) is left out, and the rounds in which the SDK's crashes end there.
 
 `tests/test_vi.py` calls the video input's functions directly, with random arguments and a
-made-up sensor. Of 90 copies of `vi.o` with one instruction changed, short runs of the two
-tests catch 73. Most of the other 17 do the same as before, such as a mask over bits that are
-0 already. Not looked at: what the interrupt handlers return, and choosing another sensor
-while the camera runs. The tests did not notice when `video_sync` was missing; the QEMU model
-did.
+made-up sensor. `tests/test_image.py` gives every image setting its tables, lets the statistics
+arrive, and changes the state and the sensor on the way; the memory written back for the DSP
+is compared too.
 
-`tests/test_image.py` gives every setting its tables, lets the statistics arrive, and changes
-the chip, the state and the sensor on the way; the memory written back for the DSP is compared
-too. Of 110 copies of `image.o` with one instruction changed it catches 93, of 50 of
-`overlay.o` 47. The rest were looked at: bits that the next instruction masks, and a byte more
-cleared or copied on our own stack. Not tested: the statistics' locking against an interrupt
-in the middle of it.
+How much they notice: of 60 copies of our `media.ko`, each with one branch, store or constant
+changed, up to 15 rounds caught 50. The other ten were looked at. Most do the same as before,
+such as a cache line more written back, and one was a gap that has a test now.
 
-How much `test_media.py` notices in the SDK's module: of 120 copies of the SDK's module, each with one branch, store or
-constant changed in code the start reaches, it catches 83. 10 of the other 37 are in the
-setup of the preview (`SYS_Enable_Preview` and what `SYS_Ioctl` and it call), the rest spread
-over the encoder's time stamps, the video output and the message handling. Whether those
-changes have no effect or the test does not look where they do is not known: the preview
-needs a closer test before its replacement is trusted.
+On the QEMU model OpenIPC's GK7102C-A image runs with it, also with a kernel that checks for
+sleeping in atomic context: both H.264 streams decode, the JPEG and the overlays are right,
+the streamer can be stopped and started again, and `media.ko` be unloaded and loaded again. The
+start gives the DSP the same 49 commands in the same order as with the SDK's.
 
-The module's threads, suspend and resume, and the `/proc` files are not run at all.
+Not tested, and for a camera to show:
+
+- **The real DSP.** The model's is a stand-in that encodes pictures of its own. It takes the
+  commands, but would not notice a wrong one that the SDK's `media.ko` also never gives.
+- Picture quality, the exposure and white balance loop on a real picture, and the load on memory.
+- Suspend and resume of the whole camera, fields from an interlaced sensor, and B pictures: the
+  commands are compared, no picture was made.
+- The statistics' locking against an interrupt in the middle of it.

@@ -6,6 +6,7 @@ command block, and a descriptor with a made-up picture for each running stream.
 What the modules do is in `seen`: register writes, and every command the DSP
 got. Time stands still except in tick(), which is one frame.
 """
+import math
 import struct
 from kosim import Module, Later, Blocked, STACK, PPM, REGS
 
@@ -56,6 +57,7 @@ class Dsp:
         self.k, self.on = machine, False
         self.seq = self.messages = self.slots = self.at = 0
         self.streams, self.frame, self.session = {}, {}, {}
+        self.limit = 0              # what it complains about
 
     def block(self, a, first=False):
         m = self.k.m
@@ -105,7 +107,7 @@ class Dsp:
         self.messages += 1
         msg = bytearray(256)
         for o, v in ((4, self.messages), (0x18, bsb + self.at), (0x48, 1), (0x60, self.slots),
-                     (0x74, bool(self.streams)), (0x78, bool(self.streams))):
+                     (0x80, self.limit), (0x74, bool(self.streams)), (0x78, bool(self.streams))):
             struct.pack_into('<I', msg, o, v)
         for s in self.streams: msg[0x98 + 2 * s] = 1
         m.w(virt(q) + (self.messages - 1) % 16 * 256, msg)
@@ -217,6 +219,10 @@ class Machine:
         return 0, None
     def k_strlen(self, m, s): return len(m.cstr(s)), None
     def k_strcmp(self, m, a, b): return (m.cstr(a) > m.cstr(b)) - (m.cstr(a) < m.cstr(b)), None
+    def k_memcmp(self, m, a, b, n):
+        a, b = m.r(a, n), m.r(b, n)
+        return (a > b) - (a < b), None
+    def k_gcd(self, m, a, b): return math.gcd(a, b), None
     def k_strlcpy(self, m, d, s, n):
         b = m.cstr(s).encode('latin1')
         m.w(d, b[:n - 1] + b'\0') if n else None
@@ -305,6 +311,10 @@ class Machine:
     def k_wait_for_completion_interruptible(self, m, c): return self.take(c, None)
     def k_wait_for_completion_interruptible_timeout(self, m, c, t): return self.take(c)
     def k_down_interruptible(self, m, s): return self.take(s, None)
+    def k_down_trylock(self, m, s):
+        n = m.r32(s)
+        if n: m.w32(s, n - 1)
+        return int(not n), None
     def k_schedule(self, m): return Later(lambda: self.tick())
     def k_schedule_timeout(self, m, t): return Later(lambda: self.tick() or 1)
     def k_msleep(self, m, ms): return Later(lambda: [self.tick() for _ in range(ms // 40)] and 0)
@@ -317,6 +327,12 @@ class Machine:
     def k_request_threaded_irq(self, m, irq, handler, thread, flags):
         self.irqs[irq] = handler, m.arg(5)
         return 0, ('irq', irq)
+    def k_gk_register_event_notifier(self, m, block): self.notifier = block; return 0, None
+    def irq_switch(name):
+        def f(self, m, irq): self.seen.append((name, irq)); return 0, None
+        return f
+    k_disable_irq, k_enable_irq = irq_switch('disable_irq'), irq_switch('enable_irq')
+    del irq_switch
     def k_free_irq(self, m, irq, dev): self.irqs.pop(irq, 0); return 0, None
     def k_highres_timer_init(self, m, t, clock, mode): return 0, None
     def k_highres_timer_start(self, m, t, pad, lo, hi):
@@ -364,13 +380,13 @@ class Machine:
     k_i2c_transfer = k_i2c_transfer_noevent = transfer
 
     # the camera's start, and its user
-    def region(self, m, dev, name):
-        self.devs[dev] = m.cstr(name)
+    def region(self, m, dev, n, name):
+        for i in range(n): self.devs[dev + i] = m.cstr(name) + '+%d' % i * (i > 0)
         return 0, None
     def k_alloc_chrdev_region(self, m, out, minor, n, name):
         m.w32(out, 0xFA00000 + len(self.devs))
-        return self.region(m, m.r32(out), name)
-    def k_register_chrdev_region(self, m, dev, n, name): return self.region(m, dev, name)
+        return self.region(m, m.r32(out), n, name)
+    def k_register_chrdev_region(self, m, dev, n, name): return self.region(m, dev, n, name)
     def k_cdev_init(self, m, cdev, fops): self.cdevs[cdev] = fops; return 0, None
     def k_cdev_add(self, m, cdev, dev, n): self.fops[self.devs[dev]] = self.cdevs[cdev]; return 0, None
     def k_do_mmap(self, m, file, addr, size, prot):
