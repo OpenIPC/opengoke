@@ -40,6 +40,10 @@ DSP. `tests/streamer.txt` is the streamer's start, recorded on the QEMU model. R
 against the SDK's module it gives the DSP the same 49 commands in the same order as there.
 
 How much it notices: of 120 copies of the SDK's module, each with one branch, store or
-constant changed in code the start reaches, it catches 83. Of the rest, 11 are in the guard
-thread and in suspend and resume, which the model does not run, and some are in the `/proc`
-files and the video output. Those need a test of their own, or a camera.
+constant changed in code the start reaches, it catches 83. 17 of the other 37 are in the
+setup of the preview (`SYS_Enable_Preview` and what `SYS_Ioctl` and it call), the rest spread
+over the encoder's time stamps, the video output and the message handling. Whether those
+changes have no effect or the test does not look where they do is not known: the preview
+needs a closer test before its replacement is trusted.
+
+The module's threads, suspend and resume, and the `/proc` files are not run at all.
