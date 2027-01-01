@@ -685,7 +685,7 @@ int ISP_Init(void)
 		isp.gk7102c = false;
 	}
 	for (i = NO_TABLE + 1; i < TABLES; i++) {
-		isp.table[i] = kzalloc(isp_sizes[i].room, GFP_KERNEL);
+		isp.table[i] = dsp_zalloc(isp_sizes[i].room);
 		if (!isp.table[i]) {
 			ISP_Exit();
 			return -ENOMEM;

@@ -467,8 +467,8 @@ int HAL_DSP_Init(void)
 	cmds = kzalloc(PAGE_SIZE, GFP_KERNEL);
 	msgs = kzalloc(MSG_RING, GFP_KERNEL);
 	default_cmds = kzalloc(PAGE_SIZE, GFP_KERNEL);
-	status = kzalloc(sizeof(*status), GFP_KERNEL);
-	status2 = kzalloc(sizeof(*status2), GFP_KERNEL);
+	status = dsp_zalloc(sizeof(*status));
+	status2 = dsp_zalloc(sizeof(*status2));
 	if (!hdr_saved || !cmds || !msgs || !default_cmds || !status ||
 	    !status2) {
 		hal_dsp_free();
