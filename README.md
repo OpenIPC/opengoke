@@ -1,0 +1,70 @@
+# OpenGoke
+
+Open kernel modules for Goke GK710x IP camera SoCs, to replace the SDK's
+binary ones one at a time, for [OpenIPC](https://openipc.org/).
+
+**No camera has run this yet.** It is tested against the SDK's modules in an
+emulator and under the SDK's `media.ko` on a QEMU model of the GK7102C-A whose
+DSP is a stand-in (see [Tests](#tests)).
+
+## What is here
+
+`kernel/gk710x`, for Linux 3.4.43 and the SDK v2.1.0 modules of the GK7102C-A:
+
+| Module | Replaces | Does |
+|---|---|---|
+| `hal.ko` | `hal.ko` | DSP boot, command queue, interrupt and log; loads the DSP firmware |
+| `hw_crypto.ko` | `hw_crypto.ko` | the DES/AES block, which the SDK's `media.ko` links against |
+
+`media.ko`, `audio.ko`, `sensor.ko` and the DSP firmware are still the SDK's.
+Functions keep the names and arguments the SDK's `media.ko` expects.
+
+## DSP firmware
+
+The SDK's `media.ko` needs contiguous buffers of 1 MiB and 512 KiB to unpack
+the firmware, which a camera with 36 MiB for Linux often does not have once it has
+run for a while
+([OpenIPC/firmware#3468](https://github.com/OpenIPC/firmware/issues/3468)).
+`hal.ko` unpacks it a page at a time when it is inserted:
+
+```sh
+insmod hal.ko fw_key=$(cat /path/to/key)
+```
+
+The firmware is encrypted. Its key is the vendor's and is not in this
+repository; `tools/fw-key.py media.ko gk_fw.bin` reads it from the SDK's
+module. Without `fw_key`, or if the file does not load, `media.ko` loads the
+firmware as before.
+
+## Build
+
+```sh
+make -C kernel/gk710x KDIR=<built 3.4.43 tree> ARCH=arm CROSS_COMPILE=<prefix>
+```
+
+## Tests
+
+They need the SDK's modules, and `unicorn`, `pyelftools` and `pycryptodome`.
+
+```sh
+python3 tests/test_hal.py <SDK>/hal.ko kernel/gk710x/hal.ko [seed [steps]]
+python3 tests/test_hw_crypto.py <SDK>/hw_crypto.ko kernel/gk710x/hw_crypto.ko
+```
+
+Both modules run under Unicorn with the same calls, register values and DSP
+messages, chosen at random. Every register access, everything the DSP would
+read from memory and every result has to be the same.
+
+## Provenance
+
+Written from how the SDK's modules behave, which was found by disassembling
+them and by running them. No code of theirs is here. The table of DSP commands
+in `cmd.c` was measured: one bit of the input set at a time. Register names are
+from the GPL kernel's headers where it has them, and made up here where not.
+
+Differences from the SDK's modules, on purpose:
+
+- the firmware loader above, which also cleans the cache behind what it writes;
+- no `/dev/crypto`: nothing could load a key through it, and nothing opened it;
+- `/dev/gk_log` reads the DSP's log ring directly, without a thread and a copy;
+- a crypto block that never answers is an error and not a hang.
