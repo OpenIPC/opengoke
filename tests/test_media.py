@@ -30,6 +30,9 @@ from machine import Machine, virt
 HERE = os.path.dirname(os.path.abspath(__file__))
 ioctl_map = __import__('ioctl-map')
 SKIP = ('VO_', 'VDEC_')
+# the SDK's gives the DSP the user's pointer to a table; picks an overlay for the video output
+DIFFERENT = (0x40047015, 0xC0046F02)
+OVERLAYS = 0x74744000, 0x74844000       # where the recorded streamer had them
 ARG = 0x7E000000
 
 
@@ -55,14 +58,22 @@ class Side:
     def prepare(self, k): pass
 
     def pointers(self, b):
-        """Where a module put things is its own business; what is there is not."""
+        """Where a module put things is its own business; what is there is not.
+        For each word: its bytes, and what is there if it can be an address."""
         out = []
         for i in range(0, len(b) & ~3, 4):
             v = struct.unpack_from('<I', b, i)[0]
             a = virt(v) if v & 0x3FFFFFFF > 0x200000 else 0
-            if HEAP <= a < self.k.m.heap: out.append(('at', self.k.m.r(a, 32)))
-            else: out.extend(b[i:i + 4])
+            out.append(('word', list(b[i:i + 4]), self.k.m.r(a, 32) if HEAP <= a < self.k.m.heap else None))
         return out + list(b[len(b) & ~3:])
+
+    def did(self):
+        out = []
+        for x in self.k.seen:
+            if x[0] == 'command': x = x[0], self.pointers(x[1])
+            elif x[0] == 'mmap' and HEAP <= virt(x[1]) < self.k.m.heap: x = x[0], self.k.m.r(virt(x[1]), 32), x[2]
+            out.append(x)
+        return out
 
     def data(self):
         """What the ARM leaves the DSP at PPM + 0x180000."""
@@ -76,12 +87,15 @@ class Side:
             a = ARG
             k.user(a, max(len(arg), 4096))
             k.m.w(a, bytes(i * 13 & 255 for i in range(256)) * 16)
+            if cmd == 0x40046F00:
+                arg = b''.join(struct.pack('<I', v - OVERLAYS[0] + k.maps[-1][0] if OVERLAYS[0] <= v < OVERLAYS[1] else v)
+                               for v, in struct.iter_unpack('<I', arg[:len(arg) & ~3]))
             k.m.w(a, arg)
         try: r = k.ioctl(cmd, a, frames)
         except Blocked: r = 'sleeps'
         except (Bug, RuntimeError, ZeroDivisionError) as x: r = 'crashes: %s' % x
         wrote = [(d, self.pointers(k.m.r(d, n))) for w, d, n in k.copies if w == 'to']
-        return r, wrote, self.data(), [(x[0], self.pointers(x[1])) if x[0] == 'command' else x for x in k.seen]
+        return r, wrote, self.data(), self.did()
 
     def frames(self, n):
         k = self.k
@@ -90,7 +104,7 @@ class Side:
         try:
             for _ in range(n): k.tick()
         except (Bug, RuntimeError, ZeroDivisionError) as x: return 'crashes: %s' % x, [], [], []
-        return 0, [], self.data(), [(x[0], self.pointers(x[1])) if x[0] == 'command' else x for x in k.seen]
+        return 0, [], self.data(), self.did()
 
 
 def change(rng, b):
@@ -107,9 +121,13 @@ def change(rng, b):
 def same(a, a2, b):
     """Is b what the SDK's gave, where that did not depend on its litter?"""
     if a == b: return True
-    if a == a2: return False
-    if type(a) is not type(b) or not isinstance(a, (list, tuple)): return not isinstance(a, (list, tuple))
-    return len(a) == len(a2) == len(b) and all(map(same, a, a2, b))
+    word = all(isinstance(x, tuple) and x[:1] == ('word',) for x in (a, a2, b))
+    if word and a[2] and b[2]:
+        return a[2] == b[2] or a[2] != a2[2] or a[1] == b[1]
+    if word: a, a2, b = a[1], a2[1], b[1]
+    if all(isinstance(x, (list, tuple)) for x in (a, a2, b)) and len(a) == len(a2) == len(b):
+        return all(map(same, a, a2, b))
+    return a != a2 and type(a) is type(b) and not isinstance(a, (list, tuple))
 
 
 def compare(a, a2, b, what):
@@ -128,7 +146,7 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
     calls = scenario(open(hw, 'rb').read())
     if not ours: return alone(hal, sensor, theirs, calls)
     rng = random.Random(int(seed))
-    known = [c for c, (f, _) in ioctl_map.accepted(theirs).items() if not f.startswith(SKIP)]
+    known = [c for c, (f, _) in ioctl_map.accepted(theirs).items() if not f.startswith(SKIP) and c not in DIFFERENT]
     total, crashed, used = 0, 0, set()
     for n in range(int(rounds)):
         sides = [Side(hal, sensor, x, l) for x, l in ((theirs, 0), (theirs, 0xA5), (ours, 0x5A))]

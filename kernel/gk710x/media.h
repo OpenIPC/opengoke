@@ -33,19 +33,60 @@ struct vi_info {
 };
 
 struct vi_state {
-	u32 running;			/* no mode changes now */
+	u32 running;			/* enum media_state; no mode changes now */
 	u32 reserved[2];
 	struct vi_info *info;
+	u32 reserved1[2];
+	u32 slices;			/* the picture is done in slices */
 };
 
+/* what the DSP is doing */
+enum media_state {
+	MEDIA_IDLE	= 0,
+	MEDIA_PREVIEW	= 1,
+	MEDIA_ENCODING	= 2,
+};
+
+struct media_memory {
+	u32 reserved[15];
+	u32 overlay;			/* the physical address */
+};
+
+struct media_stream {
+	u16 reserved[4];
+	u16 width;
+	u16 height;
+	u16 reserved1[2];
+};
+
+struct media_config {
+	u16 mixer[2];			/* the one that puts in the overlays */
+};
+
+struct media_encoder {
+	u32 reserved[15];
+	struct media_stream *stream;
+	u32 reserved1[8];
+	struct media_config *config;
+};
+
+#define MEDIA_STREAMS	4
+
 struct media_subsystems {
-	u32 reserved[2];
+	struct media_memory *memory;
+	struct media_encoder *encoder;
 	struct vi_state *vi;
+	u32 reserved;
+	struct overlay *overlay[MEDIA_STREAMS];	/* what each stream has */
 };
 
 /* of an open /dev/gk_video */
 struct media_file {
-	u8 reserved[152];
+	u8 reserved[52];
+	unsigned long overlay_start;	/* where the user has the overlay memory */
+	unsigned long overlay_end;
+	u8 reserved1[88];
+	struct mutex *lock;		/* held during an ioctl */
 	struct media_subsystems *sub;
 };
 
@@ -166,9 +207,91 @@ void VI_IRQ_Get_IRQ_Counter(u32 *count);
 int VI_SOURCE_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg);
 int VI_ADAPTER_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg);
 
+/* ---- image processing ------------------------------------------------------- */
+
+/* memory that user space maps, two buffers of it */
+struct isp_motion_memory {
+	u32 phys[2];
+	void *virt[2];
+	u32 size;			/* of the first */
+};
+
+int ISP_Init(void);
+void ISP_Exit(void);
+int ISP_Ioctl(struct media_file *file, unsigned int cmd, unsigned long arg);
+int gk_get_idx_tabs_mem(struct isp_motion_memory *mem);
+/* from the DSP's message of a frame; the addresses are the DSP's */
+int ISP_RGB_PtrSet(u32 addr);
+int ISP_CFA_PtrSet(u32 addr);
+int ISP_HISTOGRAM_PtrSet(u32 addr, u32 count);
+int ISP_STATISTIC_Ready(void);
+void ISP_MainBufferSet(u32 width, u32 height);
+
+/* ---- overlays --------------------------------------------------------------- */
+
+#define OVERLAY_AREAS	3
+
+struct overlay_area {
+	u16 on;
+	u16 width;
+	u16 pitch;
+	u16 height;
+	u32 reserved;
+	u16 x;
+	u16 y;
+	u32 clut;			/* number of the colour table */
+	u32 picture;			/* in the user's mapping */
+};
+
+struct overlay {
+	u32 streams;			/* a bit for each; it has to be one */
+	u32 on;
+	struct overlay_area area[OVERLAY_AREAS];
+};
+
+int REGION_OVERLAY_Ioctl(struct media_file *file, unsigned int cmd,
+			 unsigned long arg);
+
 /* ---- hal.ko ------------------------------------------------------------------ */
 
 void HAL_DSP_AdapterReset(void);
+void HAL_DSP_Write(u32 number, const void *arg);
+
+/* each sets the number of the command, and the DSP gets "len" bytes of it */
+#define ISP_CMD(name)	int HAL_ISP_##name(u32 *cmd, unsigned int len)
+ISP_CMD(SensorInputSetup);
+ISP_CMD(RgbGainAdjustment);
+ISP_CMD(VignetteCompensation);
+ISP_CMD(3aStatisticsSetup);
+ISP_CMD(RgbToYuvSetup);
+ISP_CMD(NoiseFilterSetup);
+ISP_CMD(BadPixelCorrectSetup);
+ISP_CMD(CfaDomainLeakageFilterSetup);
+ISP_CMD(Dnr3dMvStabilizerSetup);
+ISP_CMD(Dnr3dGmvSetup);
+ISP_CMD(FixedPatternNoiseCorrect);
+ISP_CMD(CfaNoiseFilter);
+ISP_CMD(DigitalGainSetLevel);
+ISP_CMD(LocalExposure);
+ISP_CMD(DemoasicFilter);
+ISP_CMD(ColorCorrection);
+ISP_CMD(ChromaMedianFilter);
+ISP_CMD(ChromaScale);
+ISP_CMD(LumaSharpening);
+ISP_CMD(3aStatisticsSetup1);
+ISP_CMD(3aStatisticsSetup2);
+ISP_CMD(ZoomFactor);
+ISP_CMD(AntiAliasingFilter);
+ISP_CMD(BlackLevelGlobalOffset);
+ISP_CMD(LumaSharpFir);
+ISP_CMD(LumaSharpenEdgeCtrl);
+ISP_CMD(LumaSharpenBlendCtrl);
+ISP_CMD(LumaSharpenLevelCtrl);
+ISP_CMD(LumaSharpenMiscCtrl);
+ISP_CMD(Dnr3dMvStabilizerNewSetup);
+ISP_CMD(MblkDenoiseSetup);
+ISP_CMD(VpsParameterSetup);
+#undef ISP_CMD
 
 /* ---- system ---------------------------------------------------------------- */
 

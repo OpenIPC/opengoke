@@ -1,8 +1,8 @@
 # media.ko
 
 What the SDK v2.1.0 `media.ko` of the GK7102C-A answers to, as a plan for replacing it.
-The video input is written, `vi.c`; the rest is still the SDK's, so there is no open
-`media.ko` to load yet.
+Written so far: the video input (`vi.c`), image processing (`image.c`) and overlays
+(`overlay.c`). The rest is still the SDK's, so there is no open `media.ko` to load yet.
 
 `/dev/gk_video` takes 250 ioctls in twelve groups (`tools/ioctl-map.py media.ko` lists
 them). OpenIPC's streamer used 56 of them in a start with two H.264 streams, a JPEG one
@@ -35,9 +35,7 @@ and overlays. Those come first; the video output and the decoder are not planned
 
 ## Video input
 
-`vi.c` has the sensors, the input's settings, and the `s` and `i` ioctls. Linked into the
-SDK's `media.ko` in the place of its own, OpenIPC's GK7102C-A image streams on the QEMU
-model: both H.264 streams, the JPEG and the overlays. No camera has run it.
+`vi.c` has the sensors, the input's settings, and the `s` and `i` ioctls.
 
 Left out, because nothing in OpenIPC's image uses it: `/proc/driver/sensor`, which read and
 wrote the sensor's registers, `/proc/goke/video_video`, `video_frame` and
@@ -53,11 +51,45 @@ Different on purpose:
 - Structures go to the user without what was on the kernel's stack.
 - The frame interrupt still works after a suspend.
 
+## Image processing
+
+`image.c` has the `p` ioctls: some thirty settings, each a structure of the user's that
+becomes a command to the DSP, with tables that are copied to where the DSP reads them, and
+the statistics of a frame for the exposure and white balance loop. Both variants of the
+settings are there, the GK7102C's and that of the older chips.
+
+Different on purpose:
+
+- Tables are taken with `copy_from_user`. The SDK's read them directly.
+- `40047015` gives the DSP the address of the copied table. The SDK's copies it, and then
+  gives the DSP the user's address. `40047016`, the newer form, is right in both.
+- The memory for the fixed pattern correction, 1 MiB, is taken when that is first used.
+  OpenIPC's streamer does not use it.
+- The size in `40047016` has to fit the table.
+- The tables' defaults are written back from the cache before the DSP can read them.
+- The pointers to the statistics, which an interrupt changes, are read under a lock.
+
+## Overlays
+
+`overlay.c` has the `o` ioctls. An area whose picture is not all in the user's mapping of
+the overlay memory is refused; the SDK's gave the DSP address 0 for it, and cleaned the
+cache at whatever address it was, which faults where there is no page.
+
+Left out: `c0046f02`, which picks the overlay for the video output, and the option to keep the
+noise reduction out of the areas of an overlay, which needs the privacy masks. OpenIPC's
+streamer does not turn it on.
+
 ## Testing a replacement
 
 `tests/test_media.py` runs two builds side by side against a model of the camera
 (`tests/machine.py`) and compares what reaches the user, the registers, the sensor and the
-DSP. Either build can be the SDK's with single parts replaced: `media.ko+vi.o`.
+DSP. Either build can be the SDK's with single parts replaced: `media.ko+vi.o+image.o`.
+`tests/test_vi.py` and `tests/test_image.py` call the parts directly and reach what the
+streamer does not.
+
+All the parts there are, linked into the SDK's `media.ko` in the place of its own, run
+OpenIPC's GK7102C-A image on the QEMU model: both H.264 streams, the JPEG and the overlays.
+No camera has run any of it.
 `tests/streamer.txt` is the streamer's start, recorded on the QEMU model. Replayed
 against the SDK's module it gives the DSP the same 49 commands in the same order as there.
 
@@ -67,6 +99,13 @@ tests catch 73. Most of the other 17 do the same as before, such as a mask over 
 0 already. Not looked at: what the interrupt handlers return, and choosing another sensor
 while the camera runs. The tests did not notice when `video_sync` was missing; the QEMU model
 did.
+
+`tests/test_image.py` gives every setting its tables, lets the statistics arrive, and changes
+the chip, the state and the sensor on the way; the memory written back for the DSP is compared
+too. Of 110 copies of `image.o` with one instruction changed it catches 93, of 50 of
+`overlay.o` 47. The rest were looked at: bits that the next instruction masks, and a byte more
+cleared or copied on our own stack. Not tested: the statistics' locking against an interrupt
+in the middle of it.
 
 How much `test_media.py` notices in the SDK's module: of 120 copies of the SDK's module, each with one branch, store or
 constant changed in code the start reaches, it catches 83. 10 of the other 37 are in the

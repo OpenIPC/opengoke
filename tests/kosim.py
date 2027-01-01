@@ -40,14 +40,15 @@ class Module:
         uc.mem_map(STUB, 0x100000, UC_PROT_ALL)
         uc.mem_map(STACK, 0x10000, UC_PROT_ALL)
         uc.mem_map(PPM, 0x200000, UC_PROT_ALL)
-        uc.mem_map(HEAP, 0x800000, UC_PROT_ALL)
+        uc.mem_map(HEAP, 0x1000000, UC_PROT_ALL)
         self.heap, self.log, self.imports = HEAP, [], {} if imports is None else imports
         self.stubs, self.sym = {}, {}
         self.at, self.later, self.inits = BASE, None, []
         for p in [path] if isinstance(path, str) else path:
             whole, *parts = p.split('+')
             self._load(whole)
-            for part in parts: self._swap(part)
+            theirs = {n: self.local[n] for n in self.functions}
+            for part in parts: self._swap(part, theirs)
         self.hook = uc.hook_add(UC_HOOK_CODE, self._stub, begin=STUB, end=STUB + 0xFFFFF)
         self.quiet = False
         self.litter = None      # bytes to leave on the free stack whenever an import is called
@@ -115,9 +116,8 @@ class Module:
                 elif t != 40: raise NotImplementedError('relocation %d' % t)   # V4BX
                 self.w32(p, v)
 
-    def _swap(self, path):
+    def _swap(self, path, theirs):
         """Let an object file's functions take the place of the module's."""
-        theirs = {n: a for n, a in self.local.items() if n in self.functions}
         self._load(path)
         self.inits.pop()
         for n in self.functions & theirs.keys():

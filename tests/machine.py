@@ -17,6 +17,10 @@ MODULES = ('hal', 'media', 'sensor')
 u32 = lambda b, o=0: struct.unpack_from('<I', b, o)[0]
 
 
+class Fault(RuntimeError):
+    """The module had the CPU do something at an address without memory."""
+
+
 def virt(a):
     """Where the modules see a DSP or physical address."""
     a |= 0xC0000000
@@ -118,7 +122,7 @@ class Machine:
         self.now, self.irqs, self.timers, self.tasklets, self.idr = 0, {}, {}, [], {}
         self.threads, self.devs, self.cdevs, self.fops, self.drvdata = [], {}, {}, {}, {}
         self.i2c, self.sensor = [], sensor or OV9732()
-        self.mmap, self.left = 0x50000000, 200
+        self.mmap, self.maps, self.left = 0x50000000, [], 200
         names = [n[2:] for n in dir(self) if n.startswith('k_')]
         imports = Everything(self, {n: getattr(self, 'k_' + n) for n in names})
         for n, v in {'get_ppm_virt': PPM, 'get_ppm_phys': PPM, 'get_apb_virt': APB, 'get_ahb_virt': AHB,
@@ -194,8 +198,11 @@ class Machine:
     del put
 
     # memory and strings
-    def k_kmem_cache_alloc(self, m, size, flags): return m.alloc(size), None
-    def k___kmalloc(self, m, n, flags): return m.alloc(n), None
+    def k_kmem_cache_alloc(self, m, n, flags):
+        a = m.alloc(n)
+        if flags & 0x8000: m.w(a, bytes(n))                 # __GFP_ZERO
+        return a, None
+    k___kmalloc = k_kmem_cache_alloc
     def k_vmalloc(self, m, n): return m.alloc(n), None
     def k_dma_alloc_coherent(self, m, dev, n, handle, flags):
         a = m.alloc(n, 4096)
@@ -203,6 +210,11 @@ class Machine:
         return a, None
     def k_gk_phys_to_virt(self, m, a): return virt(a), None
     def k_gk_virt_to_phys(self, m, a): return phys(a), None
+    def k_gk_cache_clean_range(self, m, a, n):
+        # by virtual address: a fault, in the kernel, where there is no page
+        if a < 0x80000000 or a + n > 0xFFFFFFFF:
+            if not any(lo <= a and a + n <= hi for lo, hi in self.maps): raise Fault('%#x+%#x' % (a, n))
+        return 0, None
     def k_strlen(self, m, s): return len(m.cstr(s)), None
     def k_strcmp(self, m, a, b): return (m.cstr(a) > m.cstr(b)) - (m.cstr(a) < m.cstr(b)), None
     def k_strlcpy(self, m, d, s, n):
@@ -365,6 +377,7 @@ class Machine:
         def f():
             a = self.mmap
             self.mmap += size + 0xFFF & ~0xFFF
+            self.maps.append((a, self.mmap))
             vma = m.alloc(128)
             m.w(vma, struct.pack('<3I', 0, a, self.mmap))
             r = m.interrupt(self.op('mmap'), self.file, vma)
