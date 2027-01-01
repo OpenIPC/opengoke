@@ -6,6 +6,7 @@ command block, and a descriptor with a made-up picture for each running stream.
 What the modules do is in `seen`: register writes, and every command the DSP
 got. Time stands still except in tick(), which is one frame.
 """
+import math
 import struct
 from kosim import Module, Later, Blocked, STACK, PPM, REGS
 
@@ -15,6 +16,10 @@ LINEAR, HDR, FRAME = 0x40200000, PPM + 0x1000, 40000000
 EFAULT = 14
 MODULES = ('hal', 'media', 'sensor')
 u32 = lambda b, o=0: struct.unpack_from('<I', b, o)[0]
+
+
+class Fault(RuntimeError):
+    """The module had the CPU do something at an address without memory."""
 
 
 def virt(a):
@@ -38,6 +43,7 @@ class OV9732:
         self.regs, self.at = {0x300A: 0x97, 0x300B: 0x32, 0x380C: 6, 0x380D: 0x72, 0x380E: 2, 0x380F: 0xEE}, 0
 
     def write(self, b):
+        if len(b) < 2: return           # sensor.ko before it has its tables
         self.at = b[0] << 8 | b[1]
         for i, v in enumerate(b[2:]): self.regs[self.at + i] = v
 
@@ -51,6 +57,7 @@ class Dsp:
         self.k, self.on = machine, False
         self.seq = self.messages = self.slots = self.at = 0
         self.streams, self.frame, self.session = {}, {}, {}
+        self.limit = 0              # what it complains about
 
     def block(self, a, first=False):
         m = self.k.m
@@ -100,7 +107,7 @@ class Dsp:
         self.messages += 1
         msg = bytearray(256)
         for o, v in ((4, self.messages), (0x18, bsb + self.at), (0x48, 1), (0x60, self.slots),
-                     (0x74, bool(self.streams)), (0x78, bool(self.streams))):
+                     (0x80, self.limit), (0x74, bool(self.streams)), (0x78, bool(self.streams))):
             struct.pack_into('<I', msg, o, v)
         for s in self.streams: msg[0x98 + 2 * s] = 1
         m.w(virt(q) + (self.messages - 1) % 16 * 256, msg)
@@ -117,7 +124,8 @@ class Machine:
         self.now, self.irqs, self.timers, self.tasklets, self.idr = 0, {}, {}, [], {}
         self.threads, self.devs, self.cdevs, self.fops, self.drvdata = [], {}, {}, {}, {}
         self.i2c, self.sensor = [], sensor or OV9732()
-        self.mmap, self.left = 0x50000000, 200
+        self.mmap, self.maps, self.left = 0x50000000, [], 200
+        self.largest = 1 << 22      # what kmalloc finds in one piece
         names = [n[2:] for n in dir(self) if n.startswith('k_')]
         imports = Everything(self, {n: getattr(self, 'k_' + n) for n in names})
         for n, v in {'get_ppm_virt': PPM, 'get_ppm_phys': PPM, 'get_apb_virt': APB, 'get_ahb_virt': AHB,
@@ -193,16 +201,30 @@ class Machine:
     del put
 
     # memory and strings
-    def k_kmem_cache_alloc(self, m, size, flags): return m.alloc(size), None
-    def k___kmalloc(self, m, n, flags): return m.alloc(n), None
+    def k_kmem_cache_alloc(self, m, n, flags):
+        if n > self.largest: return 0, None
+        a = m.alloc(n)
+        if flags & 0x8000: m.w(a, bytes(n))                 # __GFP_ZERO
+        return a, None
+    k___kmalloc = k_kmem_cache_alloc
+    def k_vmalloc(self, m, n): return m.alloc(n), None
     def k_dma_alloc_coherent(self, m, dev, n, handle, flags):
         a = m.alloc(n, 4096)
         m.w32(handle, phys(a))
         return a, None
     def k_gk_phys_to_virt(self, m, a): return virt(a), None
     def k_gk_virt_to_phys(self, m, a): return phys(a), None
+    def k_gk_cache_clean_range(self, m, a, n):
+        # by virtual address: a fault, in the kernel, where there is no page
+        if a < 0x80000000 or a + n > 0xFFFFFFFF:
+            if not any(lo <= a and a + n <= hi for lo, hi in self.maps): raise Fault('%#x+%#x' % (a, n))
+        return 0, None
     def k_strlen(self, m, s): return len(m.cstr(s)), None
     def k_strcmp(self, m, a, b): return (m.cstr(a) > m.cstr(b)) - (m.cstr(a) < m.cstr(b)), None
+    def k_memcmp(self, m, a, b, n):
+        a, b = m.r(a, n), m.r(b, n)
+        return (a > b) - (a < b), None
+    def k_gcd(self, m, a, b): return math.gcd(a, b), None
     def k_strlcpy(self, m, d, s, n):
         b = m.cstr(s).encode('latin1')
         m.w(d, b[:n - 1] + b'\0') if n else None
@@ -248,6 +270,11 @@ class Machine:
     k_gk_gpio_set_out = writer('gpio')
     del reader, writer, n
 
+    # /proc: the SDK's gives up the interrupts of a file it cannot make
+    def k_create_proc_entry(self, m, name, mode, parent): return m.alloc(128), None
+    def k_proc_create_data(self, m, name, mode, parent, fops): return m.alloc(128), None
+    def k_proc_mkdir(self, m, name, parent): return m.alloc(128), None
+
     # ids
     def k_idr_pre_get(self, m, i, flags): return 1, None
     def k_idr_get_new_above(self, m, i, p, start, out):
@@ -286,6 +313,10 @@ class Machine:
     def k_wait_for_completion_interruptible(self, m, c): return self.take(c, None)
     def k_wait_for_completion_interruptible_timeout(self, m, c, t): return self.take(c)
     def k_down_interruptible(self, m, s): return self.take(s, None)
+    def k_down_trylock(self, m, s):
+        n = m.r32(s)
+        if n: m.w32(s, n - 1)
+        return int(not n), None
     def k_schedule(self, m): return Later(lambda: self.tick())
     def k_schedule_timeout(self, m, t): return Later(lambda: self.tick() or 1)
     def k_msleep(self, m, ms): return Later(lambda: [self.tick() for _ in range(ms // 40)] and 0)
@@ -298,6 +329,12 @@ class Machine:
     def k_request_threaded_irq(self, m, irq, handler, thread, flags):
         self.irqs[irq] = handler, m.arg(5)
         return 0, ('irq', irq)
+    def k_gk_register_event_notifier(self, m, block): self.notifier = block; return 0, None
+    def irq_switch(name):
+        def f(self, m, irq): self.seen.append((name, irq)); return 0, None
+        return f
+    k_disable_irq, k_enable_irq = irq_switch('disable_irq'), irq_switch('enable_irq')
+    del irq_switch
     def k_free_irq(self, m, irq, dev): self.irqs.pop(irq, 0); return 0, None
     def k_highres_timer_init(self, m, t, clock, mode): return 0, None
     def k_highres_timer_start(self, m, t, pad, lo, hi):
@@ -323,7 +360,7 @@ class Machine:
             m.interrupt(f, t)
         if self.dsp.on:
             self.dsp.tick()
-            for irq in (61, 59, 25):
+            for irq in (61, 24, 59, 25):
                 if irq in self.irqs: m.interrupt(self.irqs[irq][0], irq, self.irqs[irq][1])
         while self.tasklets:
             t = self.tasklets.pop(0)
@@ -345,19 +382,20 @@ class Machine:
     k_i2c_transfer = k_i2c_transfer_noevent = transfer
 
     # the camera's start, and its user
-    def region(self, m, dev, name):
-        self.devs[dev] = m.cstr(name)
+    def region(self, m, dev, n, name):
+        for i in range(n): self.devs[dev + i] = m.cstr(name) + '+%d' % i * (i > 0)
         return 0, None
     def k_alloc_chrdev_region(self, m, out, minor, n, name):
         m.w32(out, 0xFA00000 + len(self.devs))
-        return self.region(m, m.r32(out), name)
-    def k_register_chrdev_region(self, m, dev, n, name): return self.region(m, dev, name)
+        return self.region(m, m.r32(out), n, name)
+    def k_register_chrdev_region(self, m, dev, n, name): return self.region(m, dev, n, name)
     def k_cdev_init(self, m, cdev, fops): self.cdevs[cdev] = fops; return 0, None
     def k_cdev_add(self, m, cdev, dev, n): self.fops[self.devs[dev]] = self.cdevs[cdev]; return 0, None
     def k_do_mmap(self, m, file, addr, size, prot):
         def f():
             a = self.mmap
             self.mmap += size + 0xFFF & ~0xFFF
+            self.maps.append((a, self.mmap))
             vma = m.alloc(128)
             m.w(vma, struct.pack('<3I', 0, a, self.mmap))
             r = m.interrupt(self.op('mmap'), self.file, vma)

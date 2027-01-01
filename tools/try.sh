@@ -1,8 +1,9 @@
 #!/bin/sh
-# Try OpenGoke's hal.ko and hw_crypto.ko on a GK7102C-A camera for one boot.
+# Try OpenGoke's modules on a GK7102C-A camera for one boot.
 #
-#   sh try-hal.sh arm       from the directory with the two modules; then reboot
-#   sh try-hal.sh report    after that reboot
+#   sh try.sh arm       from the directory with hal.ko, hw_crypto.ko and media.ko;
+#                       without media.ko the camera's own is used. Then reboot
+#   sh try.sh report    after that reboot
 #
 # Nothing is flashed. "arm" adds an init script that deletes itself before it
 # does anything else, and then only mounts over files: the boot after this one
@@ -19,12 +20,17 @@ arm() {
 		return 1
 	fi
 	mkdir -p $DIR && cp hal.ko hw_crypto.ko $DIR/ || return 1
+	[ ! -e media.ko ] || cp media.ko $DIR/ || return 1
 	cat > $DIR/load_goke <<'EOF'
 #!/bin/sh
 insmod() {
 	case "$1" in
 	hal.ko) command insmod /tmp/opengoke/hal.ko fw_key="$(dd if=media.ko bs=4 skip=21361 count=2 2>/dev/null | hexdump -v -e '1/1 "%02x"')" ;;
 	hw_crypto.ko) command insmod /tmp/opengoke/hw_crypto.ko ;;
+	media.ko)
+		[ ! -e /tmp/opengoke/media.ko ] || set -- /tmp/opengoke/media.ko
+		command insmod "$@"
+		;;
 	*) command insmod "$@" ;;
 	esac
 }
@@ -48,6 +54,7 @@ EOF
 report() {
 	echo "uptime:  $(uptime)"
 	echo "hal:     $(dmesg | grep 'hal:' || echo 'nothing from OpenGoke: the stock module, or dmesg has wrapped')"
+	echo "media:   $(grep '^media ' /proc/modules)"
 	echo "errors:  $(dmesg | grep -E 'allocation failure|BUG|Oops|Unable to handle' || echo none)"
 	echo "chip:    $(ipcinfo -c) sensor $(ipcinfo -s)"
 	cat /proc/interrupts
@@ -59,5 +66,5 @@ report() {
 
 case "$1" in
 arm | report) "$1" ;;
-*) sed -n '2,10s/^# \{0,1\}//p' "$0" ;;
+*) sed -n '2,11s/^# \{0,1\}//p' "$0" ;;
 esac

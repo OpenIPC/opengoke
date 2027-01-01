@@ -6,6 +6,7 @@
 #ifndef OPENGOKE_HAL_H
 #define OPENGOKE_HAL_H
 
+#include <linux/slab.h>
 #include <linux/types.h>
 
 /* offsets in PPM */
@@ -20,6 +21,18 @@
 /* How the cores see DRAM: physical 0xC0000000 is their 0. */
 #define DSP_ADDR(phys)	((u32)(phys) & 0x3fffffff)
 #define DSP_PHYS(addr)	((u32)(addr) | 0xc0000000)
+
+/*
+ * Memory the DSP reads or writes must not share a cache line with anything
+ * else: invalidating it would throw the other's data away. The kernel takes
+ * the line for 16 bytes (ARM_L1_CACHE_SHIFT is 4), the ARM1176 has 32, and so
+ * small pieces from kmalloc() can begin in the middle of one. From 512 bytes
+ * they are aligned to 512.
+ */
+static inline void *dsp_zalloc(size_t size)
+{
+	return kzalloc(max_t(size_t, size, 512), GFP_KERNEL);
+}
 
 #define CMD_SIZE	128
 #define CMD_MAX		31		/* commands in one block */

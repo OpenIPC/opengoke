@@ -3,9 +3,8 @@
 Open kernel modules for Goke GK710x IP camera SoCs, to replace the SDK's
 binary ones one at a time, for [OpenIPC](https://openipc.org/).
 
-**No camera has run this yet.** It is tested against the SDK's modules in an
-emulator and under the SDK's `media.ko` on a QEMU model of the GK7102C-A whose
-DSP is a stand-in (see [Tests](#tests)).
+One GK7102C-A camera has streamed with all three modules, and its picture is
+the same as with the SDK's: see [docs/media.md](docs/media.md#on-a-camera).
 
 ## What is here
 
@@ -15,9 +14,13 @@ DSP is a stand-in (see [Tests](#tests)).
 |---|---|---|
 | `hal.ko` | `hal.ko` | DSP boot, command queue, interrupt and log; loads the DSP firmware |
 | `hw_crypto.ko` | `hw_crypto.ko` | the DES/AES block, which the SDK's `media.ko` links against |
+| `media.ko` | `media.ko` | `/dev/gk_video`: the sensor's input, image processing, overlays, H.264 and MJPEG streams |
 
-`media.ko`, `audio.ko`, `sensor.ko` and the DSP firmware are still the SDK's.
-Functions keep the names and arguments the SDK's `media.ko` expects.
+`audio.ko`, `sensor.ko` and the DSP firmware are still the SDK's. Functions keep
+the names and arguments that the SDK's modules expect. Our `hal.ko` and
+`hw_crypto.ko` also work with the SDK's `media.ko`; ours needs our `hal.ko`.
+Video output, decoder, still capture and privacy masks are not in our
+`media.ko`: see [docs/media.md](docs/media.md).
 
 ## DSP firmware
 
@@ -25,7 +28,8 @@ The SDK's `media.ko` needs contiguous buffers of 1 MiB and 512 KiB to unpack
 the firmware, which a camera with 36 MiB for Linux often does not have once it has
 run for a while
 ([OpenIPC/firmware#3468](https://github.com/OpenIPC/firmware/issues/3468)).
-`hal.ko` unpacks it a page at a time when it is inserted:
+Our `hal.ko` unpacks it a page at a time when it is inserted, and our `media.ko` needs no
+piece of more than 128 KiB:
 
 ```sh
 insmod hal.ko fw_key=$(cat /path/to/key)
@@ -33,14 +37,14 @@ insmod hal.ko fw_key=$(cat /path/to/key)
 
 The firmware is encrypted. Its key is the vendor's and is not in this
 repository; `tools/fw-key.py media.ko gk_fw.bin` reads it from the SDK's
-module. Without `fw_key`, or if the file does not load, `media.ko` loads the
-firmware as before.
+module. Without `fw_key`, or if the file does not load, the SDK's `media.ko`
+loads the firmware as before, and ours has none.
 
 ## Trying it on a camera
 
-`tools/try-hal.sh` runs the two modules on a GK7102C-A camera with OpenIPC for
-one boot, with nothing flashed: `sh try-hal.sh arm` next to the modules, reboot,
-`sh try-hal.sh report`. The boot after that has the camera's own modules again.
+`tools/try.sh` runs the modules on a GK7102C-A camera with OpenIPC for
+one boot, with nothing flashed: `sh try.sh arm` next to the modules, reboot,
+`sh try.sh report`. The boot after that has the camera's own modules again.
 Have a serial console at hand.
 
 ## Build
@@ -58,14 +62,13 @@ python3 tests/test_hal.py <SDK>/hal.ko kernel/gk710x/hal.ko [seed [steps]]
 python3 tests/test_hw_crypto.py <SDK>/hw_crypto.ko kernel/gk710x/hw_crypto.ko
 ```
 
-`tests/test_media.py` is there for the next module, `media.ko`; see
-[docs/media.md](docs/media.md).
+How `media.ko` is tested is in [docs/media.md](docs/media.md).
 
-Both modules run under Unicorn with the same calls, register values and DSP
+`hal.ko` and `hw_crypto.ko` run under Unicorn with the same calls, register values and DSP
 messages, chosen at random. Every register access, everything the DSP would
 read from memory and every result has to be the same.
 
-On the QEMU model, OpenIPC's GK7102C-A image streams with both modules, also with
+On the QEMU model, OpenIPC's GK7102C-A image streams with all three modules, also with
 memory so fragmented that the SDK's loader fails, and the firmware in the DSP's
 memory is the same as the file decrypted on a PC. The model decrypts for real,
 but it does not run the firmware.

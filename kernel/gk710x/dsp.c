@@ -467,14 +467,25 @@ int HAL_DSP_Init(void)
 	cmds = kzalloc(PAGE_SIZE, GFP_KERNEL);
 	msgs = kzalloc(MSG_RING, GFP_KERNEL);
 	default_cmds = kzalloc(PAGE_SIZE, GFP_KERNEL);
-	status = kzalloc(sizeof(*status), GFP_KERNEL);
-	status2 = kzalloc(sizeof(*status2), GFP_KERNEL);
+	status = dsp_zalloc(sizeof(*status));
+	status2 = dsp_zalloc(sizeof(*status2));
 	if (!hdr_saved || !cmds || !msgs || !default_cmds || !status ||
 	    !status2) {
 		hal_dsp_free();
 		return -ENOMEM;
 	}
 	msg_next = msgs;
+
+	/* media.ko can be loaded again, and the DSP then starts from nothing */
+	seq = 0;
+	pending.count = 0;
+	pending_enc = 0;
+	decode_bits = NULL;
+	queue = QUEUE_OFF;
+	mode = MODE_CHANGE;
+	change_wanted = false;
+	enc_to_dec = false;
+	dec_to_enc = false;
 
 	hdr->init_data = DSP_ADDR(get_ppm_phys() + PPM_INIT_DATA);
 	hdr->cmds = dsp_addr(cmds);
