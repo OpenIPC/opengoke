@@ -36,6 +36,13 @@ repository; `tools/fw-key.py media.ko gk_fw.bin` reads it from the SDK's
 module. Without `fw_key`, or if the file does not load, `media.ko` loads the
 firmware as before.
 
+## Trying it on a camera
+
+`tools/try-hal.sh` runs the two modules on a GK7102C-A camera with OpenIPC for
+one boot, with nothing flashed: `sh try-hal.sh arm` next to the modules, reboot,
+`sh try-hal.sh report`. The boot after that has the camera's own modules again.
+Have a serial console at hand.
+
 ## Build
 
 ```sh
@@ -54,6 +61,11 @@ python3 tests/test_hw_crypto.py <SDK>/hw_crypto.ko kernel/gk710x/hw_crypto.ko
 Both modules run under Unicorn with the same calls, register values and DSP
 messages, chosen at random. Every register access, everything the DSP would
 read from memory and every result has to be the same.
+
+On the QEMU model, OpenIPC's GK7102C-A image streams with both modules, also with
+memory so fragmented that the SDK's loader fails, and the firmware in the DSP's
+memory is the same as the file decrypted on a PC. The model decrypts for real,
+but it does not run the firmware.
 
 ## Provenance
 
