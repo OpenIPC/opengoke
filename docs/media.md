@@ -1,7 +1,8 @@
 # media.ko
 
 What the SDK v2.1.0 `media.ko` of the GK7102C-A answers to, as a plan for replacing it.
-Nothing of it is written yet.
+The video input is written, `vi.c`; the rest is still the SDK's, so there is no open
+`media.ko` to load yet.
 
 `/dev/gk_video` takes 250 ioctls in twelve groups (`tools/ioctl-map.py media.ko` lists
 them). OpenIPC's streamer used 56 of them in a start with two H.264 streams, a JPEG one
@@ -32,15 +33,43 @@ and overlays. Those come first; the video output and the decoder are not planned
 - It takes a mutex in a tasklet, and leaves a timer running when it is unloaded.
 - Random arguments crash it in about four of ten test rounds. Ours has to refuse them.
 
+## Video input
+
+`vi.c` has the sensors, the input's settings, and the `s` and `i` ioctls. Linked into the
+SDK's `media.ko` in the place of its own, OpenIPC's GK7102C-A image streams on the QEMU
+model: both H.264 streams, the JPEG and the overlays. No camera has run it.
+
+Left out, because nothing in OpenIPC's image uses it: `/proc/driver/sensor`, which read and
+wrote the sensor's registers, `/proc/goke/video_video`, `video_frame` and
+`video_frame_last_pixel`, the delay of the frame interrupt, the getters and setters that
+`sensor.ko` does not implement, and the adapter commands it does not give.
+`/proc/goke/video_sync` stays: libimage's exposure loop waits on it.
+
+Different on purpose:
+
+- The exposure is given to the sensor in a tasklet, which no longer takes a mutex.
+- The sensor's 125 KiB table no longer needs contiguous memory.
+- A bad pointer is `-EFAULT` everywhere; the SDK's went on with zeros, or read it directly.
+- Structures go to the user without what was on the kernel's stack.
+- The frame interrupt still works after a suspend.
+
 ## Testing a replacement
 
 `tests/test_media.py` runs two builds side by side against a model of the camera
 (`tests/machine.py`) and compares what reaches the user, the registers, the sensor and the
-DSP. `tests/streamer.txt` is the streamer's start, recorded on the QEMU model. Replayed
+DSP. Either build can be the SDK's with single parts replaced: `media.ko+vi.o`.
+`tests/streamer.txt` is the streamer's start, recorded on the QEMU model. Replayed
 against the SDK's module it gives the DSP the same 49 commands in the same order as there.
 
-How much it notices: of 120 copies of the SDK's module, each with one branch, store or
-constant changed in code the start reaches, it catches 83. 17 of the other 37 are in the
+`tests/test_vi.py` calls the video input's functions directly, with random arguments and a
+made-up sensor. Of 90 copies of `vi.o` with one instruction changed, short runs of the two
+tests catch 73. Most of the other 17 do the same as before, such as a mask over bits that are
+0 already. Not looked at: what the interrupt handlers return, and choosing another sensor
+while the camera runs. The tests did not notice when `video_sync` was missing; the QEMU model
+did.
+
+How much `test_media.py` notices in the SDK's module: of 120 copies of the SDK's module, each with one branch, store or
+constant changed in code the start reaches, it catches 83. 10 of the other 37 are in the
 setup of the preview (`SYS_Enable_Preview` and what `SYS_Ioctl` and it call), the rest spread
 over the encoder's time stamps, the video output and the message handling. Whether those
 changes have no effect or the test does not look where they do is not known: the preview

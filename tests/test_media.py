@@ -13,6 +13,10 @@ likes. The video output and the decoder are left out: no camera here has them.
 Not compared: the module's threads, suspend and resume, its /proc files, and what
 it says in its log.
 
+The SDK's runs twice, with different bytes on the free part of its stack, and what that changes
+in what it gives is not compared. OUR-media.ko can be SDK-media.ko+PART.o, with
+the functions of PART.o in the place of the SDK's.
+
 With only one media.ko: the scenario alone, and how much of the module it reached.
 """
 import os
@@ -40,11 +44,15 @@ def scenario(hw):
 
 
 class Side:
-    def __init__(self, hal, sensor, media):
+    def __init__(self, hal, sensor, media, litter=0):
         self.k = k = Machine([hal, media, sensor])
+        k.m.litter = bytes([litter]) * 1024
+        self.prepare(k)
         k.start()
         k.open()
         k.m.call('HAL_DSP_SetFwLoaded')
+
+    def prepare(self, k): pass
 
     def pointers(self, b):
         """Where a module put things is its own business; what is there is not."""
@@ -52,8 +60,9 @@ class Side:
         for i in range(0, len(b) & ~3, 4):
             v = struct.unpack_from('<I', b, i)[0]
             a = virt(v) if v & 0x3FFFFFFF > 0x200000 else 0
-            out.append(('at', self.k.m.r(a, 32)) if HEAP <= a < self.k.m.heap else v)
-        return out
+            if HEAP <= a < self.k.m.heap: out.append(('at', self.k.m.r(a, 32)))
+            else: out.extend(b[i:i + 4])
+        return out + list(b[len(b) & ~3:])
 
     def data(self):
         """What the ARM leaves the DSP at PPM + 0x180000."""
@@ -95,12 +104,21 @@ def change(rng, b):
     return bytes(b)
 
 
-def compare(a, b, what):
-    for x, y, part in zip(a, b, ('the result', 'what the user got', 'the DSP\'s data', 'registers, sensor or DSP commands')):
-        if x == y: continue
+def same(a, a2, b):
+    """Is b what the SDK's gave, where that did not depend on its litter?"""
+    if a == b: return True
+    if a == a2: return False
+    if type(a) is not type(b) or not isinstance(a, (list, tuple)): return not isinstance(a, (list, tuple))
+    return len(a) == len(a2) == len(b) and all(map(same, a, a2, b))
+
+
+def compare(a, a2, b, what):
+    for x, x2, y, part in zip(a, a2, b, ('the result', 'what the user got', 'the DSP\'s data',
+                                         'registers, sensor or DSP commands')):
+        if same(x, x2, y): continue
         print('DIFFERS in %s: %s' % (part, what))
         if isinstance(x, list):
-            i = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
+            i = next((i for i, z in enumerate(zip(x, x2, y)) if not same(*z)), min(len(x), len(y)))
             x, y = (('%d of them, number %d' % (len(z), i), z[i:i + 1]) for z in (x, y))
         print(' SDK  %.700s\n ours %.700s' % (x, y))
         sys.exit(1)
@@ -113,14 +131,14 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
     known = [c for c, (f, _) in ioctl_map.accepted(theirs).items() if not f.startswith(SKIP)]
     total, crashed, used = 0, 0, set()
     for n in range(int(rounds)):
-        sides = [Side(hal, sensor, x) for x in (theirs, ours)]
+        sides = [Side(hal, sensor, x, l) for x, l in ((theirs, 0), (theirs, 0xA5), (ours, 0x5A))]
         for i, (cmd, arg) in enumerate(calls[:len(calls) if n % 3 == 0 else rng.randrange(20, len(calls))]):
             compare(*(s.ioctl(cmd, arg) for s in sides), 'start, call %d, %08x' % (i, cmd))
             total += 1
         for i in range(60):
             if rng.random() < .15:
                 what, n_ = 'frames', rng.randint(1, 4)
-                a, b = (s.frames(n_) for s in sides)
+                a, a2, b = (s.frames(n_) for s in sides)
             else:
                 if rng.random() < .75:
                     cmd, arg = rng.choice(calls)
@@ -130,12 +148,12 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
                     cmd = rng.choice(known)
                     arg = struct.pack('<32I', *(rng.choice((0, 1, 2, rng.randrange(1024))) for _ in range(32)))
                 what = 'round %d, call %d, %08x %s' % (n, i, cmd, arg.hex() if isinstance(arg, bytes) else arg)
-                a, b = (s.ioctl(cmd, arg) for s in sides)
+                a, a2, b = (s.ioctl(cmd, arg) for s in sides)
                 used.add(cmd)
-            if str(a[0]).startswith('crashes'):
+            if str(a[0]).startswith('crashes') or str(a2[0]).startswith('crashes'):
                 crashed += 1
                 break
-            compare(a, b, what)
+            compare(a, a2, b, what)
             total += 1
             if a[0] == 'sleeps': break
     print('same in %d calls, %d of %d ioctls; %d rounds ended in a crash of the SDK\'s' %

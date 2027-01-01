@@ -31,7 +31,8 @@ class Later:
 
 
 class Module:
-    """One module, or several that link against the ones before them."""
+    """One module, or several that link against the ones before them. In
+    "media.ko+vi.o" the functions of vi.o replace those of media.ko."""
     def __init__(self, path, imports=None):
         self.uc = uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         uc.reg_write(A.UC_ARM_REG_CPSR, 0x13)          # SVC, interrupts on
@@ -43,9 +44,13 @@ class Module:
         self.heap, self.log, self.imports = HEAP, [], {} if imports is None else imports
         self.stubs, self.sym = {}, {}
         self.at, self.later, self.inits = BASE, None, []
-        for p in [path] if isinstance(path, str) else path: self._load(p)
+        for p in [path] if isinstance(path, str) else path:
+            whole, *parts = p.split('+')
+            self._load(whole)
+            for part in parts: self._swap(part)
         self.hook = uc.hook_add(UC_HOOK_CODE, self._stub, begin=STUB, end=STUB + 0xFFFFF)
         self.quiet = False
+        self.litter = None      # bytes to leave on the free stack whenever an import is called
 
     # memory
     def r(self, a, n): return bytes(self.uc.mem_read(a, n))
@@ -77,6 +82,8 @@ class Module:
         self.at = at
         st = e.get_section_by_name('.symtab')
         addr = []
+        self.functions = {s.name for s in st.iter_symbols()
+                          if s['st_info']['type'] == 'STT_FUNC' and s['st_shndx'] != 'SHN_UNDEF'}
         for s in st.iter_symbols():
             if s['st_shndx'] == 'SHN_UNDEF':
                 a = (self.sym.get(s.name) or self._import(s.name)) if s.name else 0
@@ -108,6 +115,14 @@ class Module:
                 elif t != 40: raise NotImplementedError('relocation %d' % t)   # V4BX
                 self.w32(p, v)
 
+    def _swap(self, path):
+        """Let an object file's functions take the place of the module's."""
+        theirs = {n: a for n, a in self.local.items() if n in self.functions}
+        self._load(path)
+        self.inits.pop()
+        for n in self.functions & theirs.keys():
+            self.w32(theirs[n], 0xEA000000 | (self.local[n] - theirs[n] - 8 >> 2) & 0xFFFFFF)   # b
+
     def _import(self, name):
         for a, n in self.stubs.items():
             if n == name: return a
@@ -120,6 +135,7 @@ class Module:
     def _stub(self, uc, pc, size, _):
         name = self.stubs.get(pc)
         if not name: return
+        if self.litter: uc.mem_write(uc.reg_read(A.UC_ARM_REG_SP) - len(self.litter), self.litter)
         args = [uc.reg_read(x) for x in REGS]
         f = self.imports.get(name) or BUILTIN.get(name)
         if f is None: raise KeyError('no model of %s' % name)

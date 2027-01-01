@@ -38,6 +38,7 @@ class OV9732:
         self.regs, self.at = {0x300A: 0x97, 0x300B: 0x32, 0x380C: 6, 0x380D: 0x72, 0x380E: 2, 0x380F: 0xEE}, 0
 
     def write(self, b):
+        if len(b) < 2: return           # sensor.ko before it has its tables
         self.at = b[0] << 8 | b[1]
         for i, v in enumerate(b[2:]): self.regs[self.at + i] = v
 
@@ -195,6 +196,7 @@ class Machine:
     # memory and strings
     def k_kmem_cache_alloc(self, m, size, flags): return m.alloc(size), None
     def k___kmalloc(self, m, n, flags): return m.alloc(n), None
+    def k_vmalloc(self, m, n): return m.alloc(n), None
     def k_dma_alloc_coherent(self, m, dev, n, handle, flags):
         a = m.alloc(n, 4096)
         m.w32(handle, phys(a))
@@ -247,6 +249,11 @@ class Machine:
     k_gk_gpio_get = reader('gpio')
     k_gk_gpio_set_out = writer('gpio')
     del reader, writer, n
+
+    # /proc: the SDK's gives up the interrupts of a file it cannot make
+    def k_create_proc_entry(self, m, name, mode, parent): return m.alloc(128), None
+    def k_proc_create_data(self, m, name, mode, parent, fops): return m.alloc(128), None
+    def k_proc_mkdir(self, m, name, parent): return m.alloc(128), None
 
     # ids
     def k_idr_pre_get(self, m, i, flags): return 1, None
@@ -323,7 +330,7 @@ class Machine:
             m.interrupt(f, t)
         if self.dsp.on:
             self.dsp.tick()
-            for irq in (61, 59, 25):
+            for irq in (61, 24, 59, 25):
                 if irq in self.irqs: m.interrupt(self.irqs[irq][0], irq, self.irqs[irq][1])
         while self.tasklets:
             t = self.tasklets.pop(0)
