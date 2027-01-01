@@ -58,6 +58,9 @@ python3 tests/test_hal.py <SDK>/hal.ko kernel/gk710x/hal.ko [seed [steps]]
 python3 tests/test_hw_crypto.py <SDK>/hw_crypto.ko kernel/gk710x/hw_crypto.ko
 ```
 
+`tests/test_media.py` is there for the next module, `media.ko`; see
+[docs/media.md](docs/media.md).
+
 Both modules run under Unicorn with the same calls, register values and DSP
 messages, chosen at random. Every register access, everything the DSP would
 read from memory and every result has to be the same.

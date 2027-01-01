@@ -24,7 +24,14 @@ class Blocked(Exception):
     """The module went to sleep until something wakes it."""
 
 
+class Later:
+    """What an import does that runs the module again: a function for after
+    it has stopped, which gives the value the import returns."""
+    def __init__(self, f): self.f = f
+
+
 class Module:
+    """One module, or several that link against the ones before them."""
     def __init__(self, path, imports=None):
         self.uc = uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         uc.reg_write(A.UC_ARM_REG_CPSR, 0x13)          # SVC, interrupts on
@@ -33,10 +40,11 @@ class Module:
         uc.mem_map(STACK, 0x10000, UC_PROT_ALL)
         uc.mem_map(PPM, 0x200000, UC_PROT_ALL)
         uc.mem_map(HEAP, 0x800000, UC_PROT_ALL)
-        self.heap, self.log, self.imports = HEAP, [], dict(imports or {})
+        self.heap, self.log, self.imports = HEAP, [], {} if imports is None else imports
         self.stubs, self.sym = {}, {}
-        self._load(path)
-        uc.hook_add(UC_HOOK_CODE, self._stub, begin=STUB, end=STUB + 0xFFFFF)
+        self.at, self.later, self.inits = BASE, None, []
+        for p in [path] if isinstance(path, str) else path: self._load(p)
+        self.hook = uc.hook_add(UC_HOOK_CODE, self._stub, begin=STUB, end=STUB + 0xFFFFF)
         self.quiet = False
 
     # memory
@@ -56,27 +64,30 @@ class Module:
 
     def _load(self, path):
         e = ELFFile(open(path, 'rb'))
-        at, self.sec = BASE, {}
+        at, self.sec, self.local = self.at, {}, {}
         for i, s in enumerate(e.iter_sections()):
             if s['sh_flags'] & 2 and s['sh_size']:
                 al = max(s['sh_addralign'], 16)
                 at = (at + al - 1) & -al
                 self.sec[i] = at
-                self.sym.setdefault('section:' + s.name, at)
+                self.local['section:' + s.name] = at
                 if s['sh_type'] != 'SHT_NOBITS':
                     self.w(at, s.data())
                 at += s['sh_size']
+        self.at = at
         st = e.get_section_by_name('.symtab')
         addr = []
         for s in st.iter_symbols():
             if s['st_shndx'] == 'SHN_UNDEF':
-                a = self._import(s.name) if s.name else 0
+                a = (self.sym.get(s.name) or self._import(s.name)) if s.name else 0
             elif isinstance(s['st_shndx'], int) and s['st_shndx'] in self.sec:
                 a = self.sec[s['st_shndx']] + s['st_value']
-                if s.name and not s.name.startswith('$'): self.sym[s.name] = a
+                if s.name and not s.name.startswith('$'): self.local[s.name] = a
             else:
                 a = s['st_value'] if s['st_shndx'] == 'SHN_ABS' else 0
             addr.append(a)
+        self.sym.update(self.local)
+        self.inits.append(self.local.get('init_module'))
         for s in e.iter_sections():
             if s['sh_type'] != 'SHT_REL' or s['sh_info'] not in self.sec: continue
             for rel in s.iter_relocations():
@@ -114,23 +125,50 @@ class Module:
         if f is None: raise KeyError('no model of %s' % name)
         args = args[:f.__code__.co_argcount - 1 - hasattr(f, '__self__')]
         v = f(self, *args)
+        if isinstance(v, Later):
+            self.later = v.f
+            uc.emu_stop()
+            return
         if isinstance(v, tuple): v, rec = v
         else: rec = (name, *args)
         if rec and not self.quiet: self.log.append(rec)
         uc.reg_write(REGS[0], (v or 0) & 0xFFFFFFFF)
 
+    def arg(self, n):
+        """Argument n of the import being called, from 4 on."""
+        return self.r32(self.uc.reg_read(A.UC_ARM_REG_SP) + 4 * (n - 4))
+
     def call(self, name, *args, limit=20000000):
         uc = self.uc
         uc.reg_write(A.UC_ARM_REG_SP, STACK + 0xE000)
         uc.reg_write(A.UC_ARM_REG_LR, RET)
+        return self._run(name, args, limit)
+
+    def interrupt(self, name, *args, limit=20000000):
+        """Call on top of what is running, from a Later."""
+        uc = self.uc
+        was = uc.context_save()
+        uc.reg_write(A.UC_ARM_REG_SP, uc.reg_read(A.UC_ARM_REG_SP) - 64 & ~7)
+        uc.reg_write(A.UC_ARM_REG_LR, RET)
+        v = self._run(name, args, limit)
+        uc.context_restore(was)
+        return v
+
+    def _run(self, name, args, limit):
+        uc = self.uc
         for r, v in zip(REGS, args): uc.reg_write(r, v & 0xFFFFFFFF)
-        a = name if isinstance(name, int) else self.sym[name]
-        try:
-            uc.emu_start(a, RET, count=limit)
-        except UcError as x:
-            pc = uc.reg_read(A.UC_ARM_REG_PC)
-            if self.r32(pc) & 0xFFF000F0 == 0xE7F000F0: raise Bug(hex(pc)) from None
-            raise RuntimeError('%s: %s at %#x (+%#x)' % (name, x, pc, pc - BASE)) from None
+        pc = name if isinstance(name, int) else self.sym[name]
+        while True:
+            try:
+                uc.emu_start(pc, RET, count=limit)
+            except UcError as x:
+                pc = uc.reg_read(A.UC_ARM_REG_PC)
+                if self.r32(pc) & 0xFFF000F0 == 0xE7F000F0: raise Bug(hex(pc)) from None
+                raise RuntimeError('%s: %s at %#x (+%#x)' % (name, x, pc, pc - BASE)) from None
+            if not self.later: break
+            f, self.later = self.later, None
+            pc = uc.reg_read(A.UC_ARM_REG_LR)
+            uc.reg_write(REGS[0], (f() or 0) & 0xFFFFFFFF)
         if uc.reg_read(A.UC_ARM_REG_PC) != RET: raise RuntimeError('%s does not return' % name)
         return uc.reg_read(REGS[0])
 
