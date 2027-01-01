@@ -476,6 +476,17 @@ int HAL_DSP_Init(void)
 	}
 	msg_next = msgs;
 
+	/* media.ko can be loaded again, and the DSP then starts from nothing */
+	seq = 0;
+	pending.count = 0;
+	pending_enc = 0;
+	decode_bits = NULL;
+	queue = QUEUE_OFF;
+	mode = MODE_CHANGE;
+	change_wanted = false;
+	enc_to_dec = false;
+	dec_to_enc = false;
+
 	hdr->init_data = DSP_ADDR(get_ppm_phys() + PPM_INIT_DATA);
 	hdr->cmds = dsp_addr(cmds);
 	hdr->cmds_size = sizeof(*cmds);
