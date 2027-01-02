@@ -1704,7 +1704,7 @@ static const struct venc_ioctl {
 static int venc_set_denoise(u8 mode)
 {
 	system_limits.denoise_mode = mode;
-	HAL_DSP_SetTemporalFilter(mode <= 1 ? 1 : mode == 3 ? 3 : 2);
+	system_set_temporal_filter(mode <= 1 ? 1 : mode == 3 ? 3 : 2);
 	return 0;
 }
 

@@ -3,12 +3,13 @@
 Open kernel modules for Goke GK710x IP camera SoCs, to replace the SDK's
 binary ones one at a time, for [OpenIPC](https://openipc.org/).
 
-One GK7102C-A camera has streamed with all three modules, and its picture is
-the same as with the SDK's: see [docs/media.md](docs/media.md#on-a-camera).
+Two cameras have streamed with all three modules, one with a GK7102C-A, whose picture is
+the same as with the SDK's, and one with a GK7101: see [docs/media.md](docs/media.md#on-a-camera).
 
 ## What is here
 
-`kernel/gk710x`, for Linux 3.4.43 and the SDK v2.1.0 modules of the GK7102C-A:
+`kernel/gk710x`, for Linux 3.4.43 and the SDK v2.1.0 modules, which are the same for the
+GK7102C-A and the GK7101:
 
 | Module | Replaces | Does |
 |---|---|---|
@@ -37,7 +38,8 @@ insmod hal.ko fw_key=$(cat /path/to/key)
 
 The firmware is encrypted. Its key is the vendor's and is not in this
 repository; `tools/fw-key.py media.ko gk_fw.bin` reads it from the SDK's
-module. Without `fw_key`, or if the file does not load, the SDK's `media.ko`
+module. The SDK has a file for each chip, `gk_fw_7102c_a.bin` and `gk_fw_710x.bin` for these
+two, and one key. Without `fw_key`, or if the file does not load, the SDK's `media.ko`
 loads the firmware as before, and ours has none.
 
 ## Trying it on a camera

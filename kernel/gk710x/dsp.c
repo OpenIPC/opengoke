@@ -582,6 +582,13 @@ int HAL_DSP_Suspend(void)
 }
 EXPORT_SYMBOL(HAL_DSP_Suspend);
 
+/* Since the chip's reset, whoever had the modules loaded. */
+bool HAL_DSP_HasRun(void)
+{
+	return apb_read(APB_CORE_MAIN + CORE_ENTRY) != 0;
+}
+EXPORT_SYMBOL(HAL_DSP_HasRun);
+
 int HAL_DSP_Boot(int to)
 {
 	if (gk_boot_splash_logo) {

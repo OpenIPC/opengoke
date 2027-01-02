@@ -7,6 +7,7 @@ What the modules do is in `seen`: register writes, and every command the DSP
 got. Time stands still except in tick(), which is one frame.
 """
 import math
+import os
 import struct
 from kosim import Module, Later, Blocked, STACK, PPM, REGS
 
@@ -112,16 +113,22 @@ class Dsp:
                      (0x80, self.limit), (0x74, bool(self.streams)), (0x78, bool(self.streams))):
             struct.pack_into('<I', msg, o, v)
         for s in self.streams: msg[0x98 + 2 * s] = 1
+        struct.pack_into('<6I', msg, 0xB8, 0x1001, 480, 0x2003, 0x3005, 7, 0x5A03)        # what moves
         m.w(virt(q) + (self.messages - 1) % 16 * 256, msg)
         info = m.r32(HDR + 52)
         if info:
             m.w32(virt(info) + 12, self.seq); m.w32(virt(info), 0); m.w32(virt(info) + 4, 1)
 
 
+CHIPS = {'GK7101': 0x31303130, 'GK7102C-A': 0x31303243}
+
+
 class Machine:
+    chip = CHIPS[os.environ.get('CHIP', 'GK7102C-A')]
+
     def __init__(self, paths, sensor=None):
         self.seen, self.said, self.unknown = [], [], set()
-        self.regs = {APB + 0x160188: 0x31303243, APB + 0x16018C: 0x474B37, AHB + 0x2004: 0,
+        self.regs = {APB + 0x160188: self.chip, APB + 0x16018C: 0x474B37, AHB + 0x2004: 0,
                      APB + 0x164000: 2, 39: 1, 40: 1}
         self.now, self.irqs, self.timers, self.tasklets, self.idr = 0, {}, {}, [], {}
         self.threads, self.devs, self.cdevs, self.fops, self.drvdata = [], {}, {}, {}, {}

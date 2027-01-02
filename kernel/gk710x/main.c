@@ -215,6 +215,9 @@ static long media_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 
 	mutex_lock(&media.lock);
 	switch (cmd >> 8 & 0xff) {
+	case 'a':
+		ret = system_motion_ioctl(file, cmd, (void __user *)arg);
+		break;
 	case 'e':
 		ret = venc_ioctl(file, cmd, arg);
 		break;
@@ -353,6 +356,7 @@ static int __init media_init(void)
 	media.memory.dsp = get_dspmem_phys();
 	media.memory.dsp_size = get_dspmem_size();
 	memset((void *)get_bsbmem_virt(), 0, media.memory.bits_size);
+	system_find_chip();
 	ret = overlay_init();
 	if (ret)
 		return ret;

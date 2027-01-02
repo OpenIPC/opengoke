@@ -16,6 +16,8 @@ Not compared: the SDK's threads, the /proc files, and what it says in its log.
 The SDK's runs twice, with different bytes on the free part of its stack, and
 what that changes in what it gives is not compared.
 
+CHIP=GK7101 in the environment makes the camera one with that chip.
+
 With only one media.ko: the scenario alone, and how much of the module it reached.
 """
 import os
@@ -25,11 +27,12 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../tools'))
 from unicorn import UC_HOOK_CODE
 from kosim import Bug, Blocked, Later, HEAP, PPM, REGS
-from machine import BSB_PHYS, BSB_SIZE, Machine, virt
+from machine import BSB_PHYS, BSB_SIZE, CHIPS, Machine, virt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ioctl_map = __import__('ioctl-map')
-SKIP = ('VO_', 'VDEC_', 'CAP_CAPTURE_', 'REGION_PM_')     # ours has none of them
+MOTION = 0x8004610B
+SKIP = ('VO_', 'VDEC_', 'CAP_CAPTURE_', 'REGION_PM_')     # ours has none of them, but for MOTION
 # the SDK's gives the DSP the user's pointer to a table; picks an overlay for the video output
 DIFFERENT = (0x40047015, 0xC0046F02)
 # what neither libadi nor libimage has a function for; docs/media.md says what it is
@@ -296,7 +299,7 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
     calls = scenario(open(hw, 'rb').read())
     if not ours: return alone(hal, sensor, theirs, calls)
     rng = random.Random(int(seed))
-    known = [c for c, (f, _) in ioctl_map.accepted(theirs).items() if not f.startswith(SKIP) and c not in DIFFERENT + LEFT_OUT]
+    known = [c for c, (f, _) in ioctl_map.accepted(theirs).items() if c == MOTION or not f.startswith(SKIP) and c not in DIFFERENT + LEFT_OUT]
     total, crashed, used = 0, 0, set()
     for n in range(int(rounds)):
         new = lambda: [Side(hal, sensor, x, l) for x, l in ((theirs, 0), (theirs, 0xA5), (ours, 0x5A))]
@@ -344,6 +347,9 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
         if 'crashes' in str(a[0]) + str(a2[0]):
             crashed += 1
             continue
+        for _ in range(2):      # the second time it has to wait for a picture
+            compare(*(s.ioctl(MOTION, bytes(24)) for s in sides), 'round %d, motion' % n)
+            total += 1
         slept = False
         for i in range(60):
             if n % 3 == 1 and i > 30: break
@@ -356,7 +362,8 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
                 what, slept = 'event %#x' % e, True
                 a, a2, b = (s.event(e) for s in sides)
             else:
-                if rng.random() < .75:
+                if rng.random() < .05: cmd, arg = MOTION, bytes(24)
+                elif rng.random() < .75:
                     cmd, arg = rng.choice(calls) if n % 3 != 1 or rng.random() < .3 else extra(rng, size)
                     if len(arg) > 4096 if isinstance(arg, bytes) else False: continue
                     arg = change(rng, arg) if isinstance(arg, bytes) else rng.choice((arg, rng.randrange(16), rng.getrandbits(32) & 0x3FFFFFFF))
@@ -367,6 +374,10 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
                 what = 'round %d, call %d, %08x %s' % (n, i, cmd, arg.hex() if isinstance(arg, bytes) else arg)
                 a, a2, b = (s.ioctl(cmd, arg) for s in sides)
                 used.add(cmd)
+                if cmd == 0x76A6:       # the SDK's spins, for more pictures than ours sleeps
+                    last = max(s.k.dsp.messages for s in sides)
+                    for s in sides:
+                        if s.k.dsp.messages < last: s.frames(last - s.k.dsp.messages)
             if str(a[0]).startswith('crashes') or str(a2[0]).startswith('crashes'):
                 crashed += 1
                 break
@@ -429,7 +440,7 @@ def state(s):
 
 def silent(hal, sensor, ours, calls):
     """The DSP stops to answer, before the first picture or with the streams running: that is
-    an error and not a hang, and then a start goes as the first one did."""
+    an error and not a hang, and then a start goes as the first one did; on a GK7101 it is refused."""
     first = next(i for i, c in enumerate(calls) if c[0] == 0x7681)
     fresh = Side(hal, sensor, ours)
     good = [fresh.ioctl(cmd, arg)[0] for cmd, arg in calls]
@@ -445,11 +456,17 @@ def silent(hal, sensor, ours, calls):
         r = s.ioctl(0x40047654, 0)[0], state(s)
         if r != (0, 0): sys.exit('DIFFERS: with a silent DSP the stop gives %s, and the state %s' % r)
         s.k.dsp.silent = False
+        if Machine.chip == CHIPS['GK7101']:                 # starts once per boot
+            for cmd, arg in calls[:first]: s.ioctl(cmd, arg)
+            r = s.ioctl(*calls[first])[0]
+            if r != -5: sys.exit('DIFFERS: a second start of the DSP gives %s' % r)
+            continue
         for i, (cmd, arg) in enumerate(calls):
             r = s.ioctl(cmd, arg)[0]
             if r != good[i]: sys.exit('DIFFERS: after a silent DSP call %d, %08x gives %s, not %s' % (i, cmd, r, good[i]))
         if s.k.dsp.streams != fresh.k.dsp.streams: sys.exit('DIFFERS: other streams after a silent DSP')
-    print('a silent DSP gives errors, and the next start is as good as the first')
+    print('a silent DSP gives errors, and the next start is ' +
+          ('refused' if Machine.chip == CHIPS['GK7101'] else 'as good as the first'))
 
 
 def frame_times(new, calls):
@@ -511,7 +528,9 @@ def formats(rng, sides, calls):
             if not got[0][0]: taken[cmd] = taken.get(cmd, 0) + 1
             compare(*(s.ioctl(0x80047688, bytes(40)) for s in sides), what + ', and back')
             compare(*(s.ioctl(0xC0047690, struct.pack('<I', i) + bytes(16)) for s in sides), what + ', and the window')
+            compare(*(s.ioctl(MOTION, bytes(24)) for s in sides), what + ', and motion')
             if rng.random() < .3: compare(*(s.frames(2) for s in sides), what)
+    for s in sides: s.ioctl(0x80046D04, bytes(4))
     for cmd, arg in calls:
         if cmd == 0x7681: some()
         for s in sides: s.ioctl(cmd, arg)
@@ -537,6 +556,7 @@ def settings(rng, sides, calls):
                 both(cmd, t, 'channel types ' + t.hex())
                 both(0x80047684, bytes(16), 'channel types ' + t.hex())
                 both(0x80047674, bytes(136), 'channel types ' + t.hex())
+    both(0x80046D04, bytes(4), 'the DSP\'s memory')
     low = lambda *limits: bytes(rng.randint(a, b) for a, b in limits)
     qp = lambda: bytes(sorted(rng.randbytes(2), key=lambda x: x % 52))
     for i in range(60):
@@ -555,6 +575,7 @@ def settings(rng, sides, calls):
         if r: sys.exit('%s: refused, %s' % (what, r))
         both({0x3A: 0x4004653B, 0x56: 0x80046557}.get(nr, 0xC0046501 + nr), bit + bytes(64), what + ', and back')
         compare(*(s.frames(3) for s in sides), what)
+        if both(MOTION, bytes(24), what): sys.exit('%s: no motion' % what)
 
 
 def alone(hal, sensor, media, calls):
