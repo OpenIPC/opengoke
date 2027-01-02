@@ -1,6 +1,6 @@
 # media.ko
 
-What `media.ko` of the GK7102C-A answers to, how ours differs from the SDK v2.1.0 one, and
+What `media.ko` of the GK7102C-A and the GK7101 answers to, how ours differs from the SDK v2.1.0 one, and
 how the two were compared.
 
 `/dev/gk_video` takes 250 ioctls in twelve groups (`tools/ioctl-map.py media.ko` lists
@@ -18,7 +18,7 @@ and overlays.
 | `m` | memory maps | 18 | `main.c`, but for those below | `80046d00` `80046d04` `80046d05` `80046d10` |
 | `d` | decoder | 19 | no | none |
 | `P` | privacy masks | 4 | no | none |
-| `a` | still capture | 12 | no | none |
+| `a` | still capture | 12 | only `8004610b`, where something moves: `sys.c` | none; on a GK7101 `8004610b` |
 | `$` `#` | video output | 24 | no | none |
 
 An ioctl that is not there gives `-ENOIOCTLCMD`, as an unknown one does in the SDK's.
@@ -139,6 +139,29 @@ Different on purpose:
   first picture after the next start.
 - Stream types above 2 and channels above 3 are refused when they are set.
 
+## The GK7101
+
+It is the same `media.ko` in the SDK, which asks the chip's number. For a GK7101:
+
+- the register that chooses the sensor's 12 bit or 16 bit input is left alone, and so is that of
+  the DSP's filter for noise reduction in time;
+- one field of the DSP's system setup is 0 and not 1;
+- digital zoom has one table for a wide picture, not one for each half;
+- the image settings are those of the older chips.
+
+Its libimage is another one, which asks with `8004610b` where the DSP saw something move in each
+picture, and gives it back as a map for the noise reduction (command `0x2136`). Without an answer
+it never turns that on, and nothing says so: the picture is noisy and takes many times the bits.
+
+Its DSP starts once per boot. Held in reset and started again, after its firmware has run, some of
+the cores' threads never start; fresh firmware and the DSP's other reset registers do not
+help. So on this chip `media.ko` cannot be loaded a second time, nor a DSP be started again that
+stopped to answer: both starts fail at once, and the log says to reboot. With the SDK's modules the
+camera reset itself there. Stopping and starting the streamer is not affected, the DSP goes on
+running meanwhile.
+
+`devmem` cannot read this chip's registers: the bus refuses user space.
+
 ## Testing
 
 ### Against the SDK's
@@ -148,7 +171,7 @@ camera (`tests/machine.py`), with the same `hal.ko` and the SDK's `sensor.ko`, a
 after every call what reaches the user, the registers, the sensor and the DSP. A round starts
 as the streamer does (`tests/streamer.txt`, recorded on the QEMU model), with other sizes,
 channels, rates and sensors, and goes on with random calls, frames and suspends.
-Some 300 seeds of three rounds gave the same. What ours refuses and the SDK's does not
+Some 300 seeds of three rounds gave the same, and 30 of four as a GK7101 (`CHIP=GK7101`). What ours refuses and the SDK's does not
 (`refused()` there) is left out, and the rounds in which the SDK's crashes end there.
 
 `tests/test_vi.py` calls the video input's functions directly, with random arguments and a
@@ -211,9 +234,30 @@ The kernel there was older than OpenIPC's GPIO code for this chip (OpenIPC/linux
 four functions. A small module supplied them, and the pads were set by hand: both for the SDK's
 modules and for ours.
 
+#### GK7101
+
+With an AR0237, 1920x1080 and 432x360, at 25 and 15 pictures a second. The SDK's modules and ours,
+each after a reboot, with the same settings, of a still room with the lens far out of focus:
+
+| | SDK's | ours |
+|---|---|---|
+| pictures in 15 s, both streams | 373, 225 | 375, 226 |
+| 1920x1080, kbit/s used | 214 | 211 |
+| 432x360, kbit/s used | 95 | 93 |
+| mean red, green, blue of the snapshot | 127 119 106 | 126 118 106 |
+
+- 5 minutes: 7481 and 4496 pictures, all of them decode, 14 of 14 snapshots came, and the free
+  memory stays the same.
+- The streamer stopped and started 10 times, 3 of them after a `SIGKILL`: 2.6 to 3.0 s each.
+- Mirrored, flipped, at 20 pictures a second, and with the time in the picture.
+- `media.ko` unloaded and loaded again: the start is refused and the log says why.
+
+Its kernel lacked four functions too, and the same small module supplied them.
+
 ### Not tested
 
 - A sensor that dies while the streams run: on the model only.
+- A sharp picture, and one with much motion in it, on a GK7101.
 - Daylight, and the exposure and white balance loop while the light changes.
 - Suspend and resume of the whole camera, fields from an interlaced sensor, and B pictures: the
   commands are compared, no picture was made.

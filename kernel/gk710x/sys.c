@@ -106,18 +106,30 @@ static struct {
 	bool running[MEDIA_STREAMS];
 	u32 limit;			/* the last limit it ran into */
 	struct warp_tables *warp;
+
+	spinlock_t lock;		/* for what follows; interrupts use it */
+	bool motion_there;		/* and nobody has asked for it */
+	u32 motion_pitch, motion_blocks, motion_map;
 } dsp = {
 	.wait = __WAIT_QUEUE_HEAD_INITIALIZER(dsp.wait),
 	.mode = 3,
 	.state = DSP_OFF,
+	.lock = __SPIN_LOCK_UNLOCKED(dsp.lock),
 };
 
 static struct warp system_warp = { 1 << 16, 1 << 16 };
 
-/* A GK7102C-A, the one chip that this is for. */
+static int chip;
+
 int SYS_Get_ChipID(void)
 {
-	return 7;
+	return chip;
+}
+
+/* Before the other parts start, which ask for it. */
+void system_find_chip(void)
+{
+	chip = HAL_DSP_GetChipId();
 }
 
 bool system_active(void)
@@ -347,7 +359,7 @@ static u8 warp_grid(unsigned int size, unsigned int max, u8 otherwise)
 }
 
 /*
- * The DSP does a wide picture in two halves and has a table for the right one,
+ * A GK7102C-A does a wide picture in two halves and has a table for the right one,
  * which starts within a block of the first table.
  */
 static void warp_right_half(struct warp_tables *t, unsigned int width, int cols,
@@ -432,7 +444,7 @@ static void warp_send(const struct warp *w)
 			t->x[row][col] = (int)width * v / 1920;
 		}
 	}
-	if (width > 1280)
+	if (width > 1280 && SYS_Get_ChipID() == CHIP_GK7102C_A)
 		warp_right_half(t, width, cmd.cols, cmd.rows, cmd.grid_x);
 	for (row = 0; row < WARP_ROWS && row <= cmd.rows2; row++)
 		for (col = 0; col < WARP_COLS && col <= cmd.cols2; col++) {
@@ -530,7 +542,7 @@ static void system_send_config(void)
 		.channel2 = type[system_channels[2].type],
 		.mixer[MIXER] = 1,
 		.readout = 1,
-		.reserved = 1,
+		.reserved = SYS_Get_ChipID() != CHIP_GK7101,
 		.reserved1 = 2,
 	};
 
@@ -742,6 +754,8 @@ static int preview_set_sensor(void)
 	int ret;
 
 	BUILD_BUG_ON(sizeof(video) != 28);
+	if (SYS_Get_ChipID() == CHIP_GK7101)
+		return 0;		/* it has no such register */
 	ret = VI_CORE_Source_Cmd(media.info.source, media.info.channel,
 				 VI_SOURCE_GET_VIDEO, &video);
 	if (ret < 0)
@@ -821,6 +835,14 @@ static int system_start_preview(void)
 		return ret;
 	if (!boot && dsp.state != DSP_TIMER)
 		return -EIO;
+	/*
+	 * A GK7101's cores do not come back from a reset once their firmware has
+	 * run: some of the threads never start. Only a reboot helps.
+	 */
+	if (boot && SYS_Get_ChipID() == CHIP_GK7101 && HAL_DSP_HasRun()) {
+		pr_err("media: this chip's DSP starts once per boot, reboot the camera\n");
+		return -EIO;
+	}
 	system_limits.high_resolution = main->width > SLICE_WIDTH;
 	preview_set_buffers();
 	ret = preview_set_sensor();
@@ -917,6 +939,8 @@ static void system_message(const struct dsp_msg *msg)
 
 	BUILD_BUG_ON(offsetof(struct dsp_msg, mjpeg_frames) != 180);
 	BUILD_BUG_ON(offsetof(struct dsp_msg, running) != 120);
+	BUILD_BUG_ON(offsetof(struct dsp_msg, motion_map) != 204);
+	BUILD_BUG_ON(sizeof(struct dsp_msg) != 256);
 	BUILD_BUG_ON(offsetof(struct dsp_msg, stream) != 152);
 	dsp.state = msg->state;
 	for (i = 0; i < MEDIA_STREAMS; i++) {
@@ -948,6 +972,13 @@ static void system_message(const struct dsp_msg *msg)
 		ISP_STATISTIC_Ready();
 	}
 	venc_message(msg);
+
+	spin_lock(&dsp.lock);
+	dsp.motion_pitch = msg->motion_pitch;
+	dsp.motion_blocks = msg->motion_blocks;
+	dsp.motion_map = msg->motion_map;
+	dsp.motion_there = true;
+	spin_unlock(&dsp.lock);
 }
 
 static irqreturn_t system_irq(int irq, void *dev)
@@ -1360,6 +1391,52 @@ static int system_wait_picture(void)
 	return 0;
 }
 
+/*
+ * Where the DSP saw something move, once for each picture. libimage for the
+ * GK7101 makes a map of its own from the DSP's, and without it does not turn on
+ * the noise reduction that follows motion.
+ */
+int system_motion_ioctl(struct media_file *file, unsigned int cmd,
+			void __user *user)
+{
+	const struct channel_format *main = &system_channels[0].format;
+	struct {
+		u32 pitch;
+		u32 width, height;
+		u32 map;
+		u32 reserved;
+		u32 blocks;
+	} motion = { 0 };
+	unsigned long flags;
+	bool there;
+	int ret;
+
+	if (cmd != 0x8004610b)
+		return -ENOIOCTLCMD;
+	/* the DSP's map is in the memory that he maps */
+	if (media.state == MEDIA_IDLE || media.state == MEDIA_NEW ||
+	    !file->map[MAP_DSP].start)
+		return -EACCES;
+	do {
+		mutex_unlock(&media.lock);
+		ret = wait_event_interruptible(dsp.wait,
+					       ACCESS_ONCE(dsp.motion_there));
+		mutex_lock(&media.lock);
+		if (ret)
+			return -EINTR;
+		spin_lock_irqsave(&dsp.lock, flags);
+		there = dsp.motion_there;
+		dsp.motion_there = false;
+		motion.pitch = dsp.motion_pitch;
+		motion.map = dsp.motion_map;
+		motion.blocks = dsp.motion_blocks;
+		spin_unlock_irqrestore(&dsp.lock, flags);
+	} while (!there);
+	motion.width = main->width / 4;
+	motion.height = main->height / 4;
+	return copy_to_user(user, &motion, sizeof(motion)) ? -EFAULT : 0;
+}
+
 int system_ioctl(unsigned int cmd, unsigned long arg)
 {
 	static const u32 no_vout[2];
@@ -1435,12 +1512,19 @@ static void system_set_arbiter(void)
 	gk_ddr_writel(0xf315000c, 7);
 }
 
+/* A GK7101 has no such register. */
+void system_set_temporal_filter(int filter)
+{
+	if (SYS_Get_ChipID() != CHIP_GK7101)
+		HAL_DSP_SetTemporalFilter(filter);
+}
+
 int system_init(void)
 {
 	int ret;
 
 	system_set_arbiter();
-	HAL_DSP_SetTemporalFilter(1);
+	system_set_temporal_filter(1);
 	dsp.warp = kzalloc(sizeof(*dsp.warp), GFP_KERNEL);
 	if (!dsp.warp)
 		return -ENOMEM;

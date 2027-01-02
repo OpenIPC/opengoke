@@ -302,6 +302,8 @@ struct fw_version;
 int HAL_DSP_Init(void);
 int HAL_DSP_Boot(int mode);
 int HAL_DSP_Suspend(void);
+int HAL_DSP_GetChipId(void);
+bool HAL_DSP_HasRun(void);
 void HAL_DSP_Stop(void);
 int HAL_DSP_SystemEvent(u32 event);
 int HAL_DSP_IsEncToDec(void);
@@ -452,6 +454,12 @@ struct dsp_msg {
 	} stream[MEDIA_STREAMS];
 	u32 reserved8[5];
 	u32 mjpeg_frames;
+	u32 reserved9;
+	u32 motion_pitch;
+	u32 reserved10[2];
+	u32 motion_blocks;		/* that move */
+	u8 motion_map;			/* which of the five is this picture's */
+	u8 reserved11[51];
 };
 
 enum dsp_state {
@@ -467,7 +475,11 @@ extern struct media_limits system_limits;
 int system_init(void);
 void system_exit(void);
 int system_ioctl(unsigned int cmd, unsigned long arg);
+int system_motion_ioctl(struct media_file *file, unsigned int cmd,
+			void __user *user);
 int SYS_Get_ChipID(void);
+void system_find_chip(void);
+void system_set_temporal_filter(int filter);
 u8 system_capture_id(unsigned int channel);
 bool system_fields(const struct channel *c);
 bool system_field_pairs(const struct channel *c);
