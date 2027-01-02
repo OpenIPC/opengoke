@@ -228,6 +228,9 @@ Of a lit room, one after the other from the same place, the snapshots look the s
 
 - 15 minutes: 13502 pictures in 900 s, all of them decode, and the free memory stays the same.
 - The streamer stopped and started 5 times; then all modules unloaded, loaded and started again.
+- All modules unloaded and loaded again 12 times in a row, 9 of them after a `SIGKILL` of the
+  streamer. An earlier version hung there: the DSP says that it is idle while its input still takes the
+  rest of a picture, and after a reset in that time no start gets a picture until the chip is reset.
 - The time, a text and the logo are in their places in both streams and in the JPEG.
 - With no free piece of 1 MiB, as in OpenIPC/firmware#3468, the SDK's `media.ko` fails to load
   and ours streams: 2 + 0.5 Mbit/s, and 4 + 1 Mbit/s at a constant rate, without a bad picture.
@@ -255,7 +258,7 @@ each after a reboot, with the same settings, of a still room with the lens far o
   memory stays the same.
 - The streamer stopped and started 10 times, 3 of them after a `SIGKILL`: 2.6 to 3.0 s each.
 - Mirrored, flipped, at 20 pictures a second, and with the time in the picture.
-- `media.ko`, and in every second round `hal.ko` and the rest too, unloaded and loaded again 26 times,
+- `media.ko`, and in every second round `hal.ko` and the rest too, unloaded and loaded again 36 times,
   a third of them after a `SIGKILL` of the streamer: two streams in 2.6 s each time. The 5 minutes
   and the 10 restarts above were repeated after 20 of these: 7478 and 4498 pictures, all decode.
 - The sensor held in reset before a start: that start fails, and the next one streams, also with

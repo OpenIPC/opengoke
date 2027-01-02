@@ -1599,11 +1599,16 @@ void system_exit(void)
 {
 	if (!dsp.up)
 		return;
-	if (system_dsp_stays()) {
-		mutex_lock(&media.lock);
-		system_stop();		/* it has to be idle */
-		mutex_unlock(&media.lock);
-	}
+	mutex_lock(&media.lock);
+	system_stop();			/* a streamer that was killed did not */
+	mutex_unlock(&media.lock);
+	/*
+	 * The DSP says that it is idle while its input still takes the rest of a
+	 * picture. After a reset in there no start gets a picture until the next
+	 * reset of the chip.
+	 */
+	if (dsp.booted && !system_dsp_stays())
+		msleep(min(media.info.cap.frame_time / 256000, 2000U) + 1);
 	gk_unregister_event_notifier(&system_notifier);
 	free_irq(DSP_VCORE_IRQ, &dsp);
 	cancel_work_sync(&give_up);
