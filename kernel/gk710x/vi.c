@@ -472,7 +472,10 @@ static int vi_source_cmd(struct vi_source *src, unsigned int cmd, void *arg)
 	return -ENOCMD;
 }
 
-/* "channel" is the sensor's input; below 0 it is the one it is on. */
+/*
+ * "channel" is the sensor's input; below 0 it is the one it is on. The sensor's
+ * module cannot take it away before this is done.
+ */
 int VI_CORE_Source_Cmd(int id, int channel, unsigned int cmd, void *arg)
 {
 	struct vi_source *src;
@@ -480,9 +483,10 @@ int VI_CORE_Source_Cmd(int id, int channel, unsigned int cmd, void *arg)
 
 	mutex_lock(&sources_lock);
 	src = idr_find(&source_ids, id);
-	mutex_unlock(&sources_lock);
-	if (!src)
+	if (!src) {
+		mutex_unlock(&sources_lock);
 		return -EINVAL;
+	}
 
 	mutex_lock(&src->lock);
 	if (channel >= 0 && channel != src->channel) {
@@ -493,6 +497,7 @@ int VI_CORE_Source_Cmd(int id, int channel, unsigned int cmd, void *arg)
 	if (!ret)
 		ret = vi_source_cmd(src, cmd, arg);
 	mutex_unlock(&src->lock);
+	mutex_unlock(&sources_lock);
 	return ret;
 }
 EXPORT_SYMBOL(VI_CORE_Source_Cmd);
@@ -515,6 +520,7 @@ static int vi_refresh(int ret)
 				 &cap);
 	if (ret)
 		return ret;
+	info->types &= ~(VI_TYPE_VIDEO | VI_TYPE_STILL);
 	info->types |= cap.types & (VI_TYPE_VIDEO | VI_TYPE_STILL);
 	info->cap = cap;
 	return 0;

@@ -54,7 +54,7 @@ class OV9732:
 class Dsp:
     """gk-dsp of the QEMU model, without pictures."""
     def __init__(self, machine):
-        self.k, self.on = machine, False
+        self.k, self.on, self.silent = machine, False, False
         self.seq = self.messages = self.slots = self.at = 0
         self.streams, self.frame, self.session = {}, {}, {}
         self.limit = 0              # what it complains about
@@ -88,7 +88,9 @@ class Dsp:
 
     def power(self, on):
         if on and not self.on and self.k.m.r32(HDR + 36): self.block(virt(self.k.m.r32(HDR + 36)), True)
-        if not on: self.streams.clear()
+        if not on:
+            self.seq = self.messages = self.slots = self.at = 0
+            for d in (self.streams, self.frame, self.session): d.clear()
         self.on = on
 
     def tick(self):
@@ -318,7 +320,9 @@ class Machine:
         if n: m.w32(s, n - 1)
         return int(not n), None
     def k_schedule(self, m): return Later(lambda: self.tick())
-    def k_schedule_timeout(self, m, t): return Later(lambda: self.tick() or 1)
+    def k_schedule_timeout(self, m, t):
+        if self.dsp.silent: return 0, None
+        return Later(lambda: self.tick() or 1)
     def k_msleep(self, m, ms): return Later(lambda: [self.tick() for _ in range(ms // 40)] and 0)
     def k_do_gettimeofday(self, m, p):
         m.w(p, struct.pack('<2I', self.now // 10**9, self.now % 10**9 // 1000)); return 0, None
@@ -358,7 +362,7 @@ class Machine:
             # struct hrtimer: rb_node, expires, softexpires, function
             f = next(m.r32(t + o) for o in range(16, 64, 4) if 0x10000000 <= m.r32(t + o) < 0x10200000)
             m.interrupt(f, t)
-        if self.dsp.on:
+        if self.dsp.on and not self.dsp.silent:
             self.dsp.tick()
             for irq in (61, 24, 59, 25):
                 if irq in self.irqs: m.interrupt(self.irqs[irq][0], irq, self.irqs[irq][1])
