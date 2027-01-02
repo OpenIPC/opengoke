@@ -302,6 +302,7 @@ struct fw_version;
 int HAL_DSP_Init(void);
 int HAL_DSP_Boot(int mode);
 int HAL_DSP_Suspend(void);
+void HAL_DSP_Stop(void);
 int HAL_DSP_SystemEvent(u32 event);
 int HAL_DSP_IsEncToDec(void);
 void HAL_DSP_WaitCmdqEmpty(void);
@@ -474,6 +475,7 @@ u32 system_dsp_limit(void);
 bool system_active(void);
 int system_wait_frames(unsigned int n);
 int system_wait_stream(unsigned int stream, bool running);
+bool system_stream_running(unsigned int stream);
 
 /* ---- encoder ---------------------------------------------------------------- */
 
@@ -488,6 +490,7 @@ int venc_ioctl(struct media_file *file, unsigned int cmd, unsigned long arg);
 void venc_stream_idle(unsigned int stream);
 void venc_message(const struct dsp_msg *msg);
 void venc_preview_started(void);
+void venc_reset(void);
 int venc_stop(u32 streams);
 void venc_get_ring(u32 *addr, u32 *size);
 

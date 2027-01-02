@@ -64,7 +64,7 @@ def refused(cmd, arg):
     if cmd == 0x40046921: return word(0) >> 31                                  # the sensor's number
     if cmd == 0x40046528: return word(1) & 0xFF > 2 or word(1) >> 8 & 0xFF > 3   # type and channel
     if cmd == 0x4004768C: return word(10) & 0xFF > 7 or word(10) >> 8 & 0xFF > 7 # grids
-    if cmd == 0x4004653A: return not word(2)                                    # it starts with a GOP of -1 then
+    if cmd == 0x4004653A: return not word(2) or word(1) == 256                  # it starts with a GOP of -1 then; 256 is 0 for the DSP
     if cmd == 0x40046548: return word(0) not in (1, 2, 4)                        # says so before or after -EAGAIN; 8: reads too far
     half = lambda o: (word(o // 4) >> o % 4 * 8 & 0xFFFF == 0) != (word((o + 2) // 4) >> (o + 2) % 4 * 8 & 0xFFFF == 0)
     if cmd in (0x40047685, 0x40047691): return half(4)       # a width without a height
@@ -212,7 +212,7 @@ FIELDS = {
                  (8, 4, (0, 0x80000, 0xFFF80000, 0x8000)), (12, 4, (0, 0x40000, 0xFFF00000)), (32, 4, (0, 1, 0x80, 0xFFFF)), (36, 1, range(8)),
                  (37, 1, range(8)), (38, 1, (1, 3, 9, 20, 60, 255)), (38, 1, (1, 3, 9, 20, 60, 255)), (39, 1, (0, 1)), (40, 1, range(6)),
                  (41, 1, range(6)), (42, 1, (1, 3, 9, 20, 60, 255))],
-    0x4004653A: [(4, 4, (1, 2, 30, 100, 256)), (8, 4, (0, 1, 2, 5))],
+    0x4004653A: [(4, 4, (1, 2, 30, 100, 255)), (8, 4, (0, 1, 2, 5))],
     0x40046544: [(i, 1, (1, 10, 20, 30, 51)) for i in range(4, 10)] + [(i, 1, (1, 4, 10)) for i in (10, 11)] + [(12, 1, range(5)), (13, 1, (0, 1))],
     0x40046548: [(i, 1, (0, 3, 250, 51)) for i in range(4, 16)] + [(16, 1, (0, 1))],
     0x4004654E: [(4, 2, (0, 100, 500)), (6, 2, (0, 7, 500)), (8, 1, (0, 1))],
@@ -311,6 +311,7 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
             formats(rng, new(), calls)
             frame_times(new, calls)
             scarce(hal, sensor, ours, calls)
+            silent(hal, sensor, ours, calls)
             for theme in THEMES:
                 sides = new()
                 for cmd, arg in themed(rng, theme, calls):
@@ -419,6 +420,36 @@ def scarce(hal, sensor, ours, calls):
             if x[0] == 'command' and struct.unpack_from('<I', x[1])[0] == 0x80007:
                 for v in struct.unpack_from('<6I', x[1], 12):
                     if v and not BSB_SIZE // 2 <= (v | 0xC0000000) - BSB_PHYS < BSB_SIZE: sys.exit('DIFFERS: an overlay at %#x' % v)
+
+
+def state(s):
+    s.ioctl(0x80047652, bytes(4))
+    return s.k.m.r32(ARG)
+
+
+def silent(hal, sensor, ours, calls):
+    """The DSP stops to answer, before the first picture or with the streams running: that is
+    an error and not a hang, and then a start goes as the first one did."""
+    first = next(i for i, c in enumerate(calls) if c[0] == 0x7681)
+    fresh = Side(hal, sensor, ours)
+    good = [fresh.ioctl(cmd, arg)[0] for cmd, arg in calls]
+    assert good[first] == 0 and fresh.k.dsp.streams
+    for when in first, len(calls):
+        s = Side(hal, sensor, ours)
+        for cmd, arg in calls[:when]: s.ioctl(cmd, arg)
+        s.k.dsp.silent = True
+        if when == first:
+            r = s.ioctl(*calls[first])[0]
+            if r != -110: sys.exit('DIFFERS: a start without a picture gives %s' % r)
+        for _ in range(40): s.ioctl(0x40047002, 1)       # more than the queue has room for
+        r = s.ioctl(0x40047654, 0)[0], state(s)
+        if r != (0, 0): sys.exit('DIFFERS: with a silent DSP the stop gives %s, and the state %s' % r)
+        s.k.dsp.silent = False
+        for i, (cmd, arg) in enumerate(calls):
+            r = s.ioctl(cmd, arg)[0]
+            if r != good[i]: sys.exit('DIFFERS: after a silent DSP call %d, %08x gives %s, not %s' % (i, cmd, r, good[i]))
+        if s.k.dsp.streams != fresh.k.dsp.streams: sys.exit('DIFFERS: other streams after a silent DSP')
+    print('a silent DSP gives errors, and the next start is as good as the first')
 
 
 def frame_times(new, calls):

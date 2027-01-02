@@ -97,6 +97,7 @@ struct warp_tables {
 static struct {
 	wait_queue_head_t wait;
 	bool up;
+	bool booted;			/* the cores run, whether they answer or not */
 	u32 mode;			/* 0 once it has booted as an encoder */
 	u32 state;			/* enum dsp_state */
 	u32 interrupts;
@@ -140,6 +141,11 @@ int system_wait_frames(unsigned int n)
 int system_wait_stream(unsigned int stream, bool running)
 {
 	return dsp_wait(ACCESS_ONCE(dsp.running[stream]) == running);
+}
+
+bool system_stream_running(unsigned int stream)
+{
+	return ACCESS_ONCE(dsp.running[stream]);
 }
 
 u32 system_dsp_limit(void)
@@ -778,6 +784,27 @@ static void preview_send(bool boot)
 	}
 }
 
+/* When it does not answer. The next start boots it again. */
+static void system_reset_dsp(void)
+{
+	int i;
+
+	pr_err("media: the DSP does not answer, it gets reset\n");
+	disable_irq(DSP_VCORE_IRQ);
+	dsp.booted = false;
+	HAL_DSP_Stop();
+	dsp.mode = 3;
+	dsp.state = DSP_OFF;
+	dsp.limit = 0;
+	dsp.main_picture = 0;
+	memset(dsp.running, 0, sizeof(dsp.running));
+	venc_reset();
+	for (i = 0; i < MEDIA_CHANNELS; i++)
+		system_channels[i].streams = 0;
+	media.state = MEDIA_IDLE;
+	enable_irq(DSP_VCORE_IRQ);
+}
+
 static int system_start_preview(void)
 {
 	struct channel_format *main = &system_channels[0].format;
@@ -804,14 +831,20 @@ static int system_start_preview(void)
 	media.state = MEDIA_STARTING;
 	preview_send(boot);
 	if (boot) {
-		HAL_DSP_Boot(0);
+		dsp.booted = true;
+		ret = HAL_DSP_Boot(0);
+		if (ret) {
+			dsp.booted = false;
+			media.state = MEDIA_IDLE;
+			return ret;
+		}
 		ret = dsp_wait(!ACCESS_ONCE(dsp.mode));
 	}
 	if (!ret)
 		ret = dsp_wait(ACCESS_ONCE(dsp.preview));
 	if (ret) {
 		pr_err("media: no picture from the sensor\n");
-		media.state = MEDIA_IDLE;
+		system_reset_dsp();
 		return ret;
 	}
 	media.previewed = true;
@@ -836,33 +869,25 @@ static int system_start_preview(void)
 
 static int system_stop_preview(void)
 {
-	int ret;
-
 	if (media.state == MEDIA_IDLE)
 		return 0;
 	if (media.state != MEDIA_PREVIEW)
 		return -EPERM;
 	HAL_DSP_Write(DSP_TIMER_MODE, NULL);
-	ret = dsp_wait(ACCESS_ONCE(dsp.state) == DSP_TIMER);
-	if (ret)
-		return ret;
+	if (dsp_wait(ACCESS_ONCE(dsp.state) == DSP_TIMER))
+		system_reset_dsp();
 	media.state = MEDIA_IDLE;
 	return 0;
 }
 
 static int system_stop(void)
 {
-	int ret;
-
 	if (media.state == MEDIA_NEW) {
 		media.state = MEDIA_IDLE;
 		return 0;
 	}
-	if (media.state == MEDIA_ENCODING) {
-		ret = venc_stop(VENC_ALL);
-		if (ret)
-			return ret;
-	}
+	if (media.state == MEDIA_ENCODING && venc_stop(VENC_ALL))
+		system_reset_dsp();
 	return system_stop_preview();
 }
 
@@ -929,7 +954,7 @@ static irqreturn_t system_irq(int irq, void *dev)
 {
 	const struct dsp_msg *msg = HAL_DSP2_Irq();
 
-	if (msg) {
+	if (msg && dsp.booted) {
 		dsp.mode = msg->mode;
 		if (!msg->mode && !HAL_DSP_IsEncToDec())
 			system_message(msg);
@@ -1444,7 +1469,7 @@ void system_exit(void)
 	free_irq(DSP_VCORE_IRQ, &dsp);
 	cancel_work_sync(&give_up);
 	/* it would go on writing to what gets freed now */
-	if (dsp.state != DSP_OFF)
+	if (dsp.booted)
 		HAL_DSP_Suspend();
 	kfree(dsp.warp);
 	dsp.up = false;

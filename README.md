@@ -88,4 +88,6 @@ Differences from the SDK's modules, on purpose:
 - an interrupt does not set the timer anew that hands the DSP its commands. An idle DSP
   interrupts every 4 ms and that timer takes 8, so with the SDK's a second start of the video
   waits until an interrupt happens to be late: 3 to 10 s on a camera, and about 0.6 s with ours;
+- a DSP that takes no commands for 5 s holds nobody up any more: they are dropped until it does,
+  and `HAL_DSP_Stop()` lets our `media.ko` boot it again. The SDK's waits for ever;
 - a crypto block that never answers is an error and not a hang.

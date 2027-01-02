@@ -129,6 +129,12 @@ Different on purpose:
 - The distance of P pictures cannot change while the stream runs (`-EBUSY`): the interrupt
   divides by it.
 - CAVLC, which the SDK's encodes on the ARM, is refused at the start.
+- A DSP that does not answer a start or a stop within 5 s is reset, and the next start boots it
+  again. Without a picture from the sensor it is silent and takes no commands, so nothing else
+  brings it back; the SDK's waits for ever. That was done on a camera: a start given up after
+  0.3 s, and the next one had its picture, three times out of three.
+- An I picture every 256 is every 255 for a stream that runs, as it is at the start. The SDK's
+  sends the DSP a 0.
 - A reader of pictures that is waiting when the streams stop goes on waiting, and gets the
   first picture after the next start.
 - Stream types above 2 and channels above 3 are refused when they are set.
@@ -207,6 +213,7 @@ modules and for ours.
 
 ### Not tested
 
+- A sensor that dies while the streams run: on the model only.
 - Daylight, and the exposure and white balance loop while the light changes.
 - Suspend and resume of the whole camera, fields from an interlaced sensor, and B pictures: the
   commands are compared, no picture was made.

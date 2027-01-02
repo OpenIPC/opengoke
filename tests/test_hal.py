@@ -11,7 +11,7 @@ value returned, and whether the call went to sleep or hit a BUG().
 import random
 import struct
 import sys
-from kosim import Module, Bug, Blocked, PPM, STACK
+from kosim import BUILTIN, Module, Bug, Blocked, PPM, STACK
 
 AHB, APB, BSB = 0xF2000000, 0xF3000000, 0xF5000000
 LINEAR = 0x40200000
@@ -37,6 +37,7 @@ class Side:
         imports.update({
             '__const_udelay': lambda m, n: 0,
             'printk': lambda m, f: (0, None),
+            'schedule_timeout': BUILTIN['schedule'],        # the SDK's waits without an end
             'gk_cache_clean_range': lambda m, a, n: (0, None),
             'gk_cache_inv_range': lambda m, a, n: (0, None),
             'gk_phys_to_virt': lambda m, a: (a - LINEAR, None),
@@ -133,8 +134,7 @@ def log_device(ours):
     print('/dev/gk_log reads the ring in order, once')
 
 
-def timer_once(ours):
-    """Ours alone: interrupts that come faster than the timer runs out do not hold commands back."""
+def booted(ours):
     s = Side(ours)
     m = s.m
     m.alloc(0x1000)
@@ -142,7 +142,12 @@ def timer_once(ours):
     for name in ('HAL_DSP_StartDefaultCmd', 'HAL_DSP_EndDefaultCmd'): m.call(name)
     s.regs = {APB + 0x164000: [0xFFFFFFFF, 2]}   # U-Boot's splash firmware stops
     assert m.call('HAL_DSP_Boot', 0) == 0
-    src = m.alloc(512)
+    return s, m, m.alloc(512)
+
+
+def timer_once(ours):
+    """Ours alone: interrupts that come faster than the timer runs out do not hold commands back."""
+    s, m, src = booted(ours)
     m.call('HAL_DSP_Write', 0x20009, src)
     m.w(s.ptr(52), struct.pack('<8I', 0, 0, 0, 0, 0, 0, 0, 0))
     starts = []
@@ -150,7 +155,29 @@ def timer_once(ours):
         starts.append(any(x[0] == 'timer' for x in s.call('HAL_DSP2_Irq')[1]))
         m.w32(s.timer_at + 40, 1)               # struct hrtimer.state: enqueued
     assert starts == [True, False, False], starts
-    print('the timer for the commands is set once')
+    assert m.r(s.ptr(4), 8) == bytes(8)
+    s.call('timer')
+    assert struct.unpack('<3I', m.r(s.ptr(4), 12)) == (1, 1, 0x1008), m.r(s.ptr(4), 12).hex()
+    print('the timer for the commands is set once, and then the DSP has them')
+
+
+def stalled(ours):
+    """Ours alone: a DSP that takes no commands holds nobody up, and can be booted again."""
+    s, m, src = booted(ours)
+    waits = []
+    m.imports['schedule_timeout'] = lambda m, t: (waits.append(t) or 0, None)
+    for _ in range(100): assert s.call('HAL_DSP_Write', 0x20009, src)[0] is None
+    for name in ('HAL_DSP_StartCmdblk', 'HAL_DSP_EndCmdblk', 'HAL_DSP_WaitCmdqEmpty'): assert s.call(name)[0] is None
+    assert len(waits) == 1, waits
+    log = s.call('HAL_DSP_Stop')[1]
+    assert ('gk_dsp_writel', APB + 0x160000) in [x[:2] for x in log], log
+    for off in (4, 12, 52, 64): assert not any(m.r(s.ptr(off), 32))
+    assert m.call('HAL_DSP_Boot', 0) == 0
+    s.call('HAL_DSP_Write', 0x20009, src)
+    s.call('HAL_DSP2_Irq')
+    s.call('timer')
+    assert m.r32(s.ptr(4)) == m.r32(s.ptr(4) + 4) == 1
+    print('a DSP that takes no commands holds nobody up, and boots again')
 
 
 def main(theirs, ours, seed=1, steps=6000):
@@ -308,4 +335,5 @@ def main(theirs, ours, seed=1, steps=6000):
 if __name__ == '__main__':
     log_device(sys.argv[2])
     timer_once(sys.argv[2])
+    stalled(sys.argv[2])
     main(*sys.argv[1:3], *map(int, sys.argv[3:]))

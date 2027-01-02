@@ -19,6 +19,7 @@ arm() {
 		echo "$GOKE/media.ko is not the SDK v2.1.0 one, not trying" >&2
 		return 1
 	fi
+	rm -rf $DIR		# an earlier one can have had a media.ko
 	mkdir -p $DIR && cp hal.ko hw_crypto.ko $DIR/ || return 1
 	[ ! -e media.ko ] || cp media.ko $DIR/ || return 1
 	cat > $DIR/load_goke <<'EOF'

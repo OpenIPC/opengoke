@@ -109,6 +109,7 @@ static unsigned int pending_enc, block_enc;
 static u32 seq;
 static u8 *decode_bits;			/* the pending 0x5006, to update it */
 static int queue = QUEUE_OFF, queue_before;
+static bool stalled;			/* the DSP takes no commands any more */
 static int mode = MODE_CHANGE;
 static bool change_wanted, enc_to_dec, dec_to_enc;
 static bool debug_wanted;
@@ -139,36 +140,47 @@ static u8 *cmds_add(struct dsp_cmds *to, const void *cmd, unsigned int len)
 	return p;
 }
 
-static void queue_cmd(const void *cmd, unsigned int len, unsigned int enc_max)
+/*
+ * Returns with the lock held and at most "max" commands pending, "enc_max" of
+ * them the encoder's. The SDK's waits for ever, and with it everybody who
+ * waits for its caller's locks. A DSP that has taken nothing for that long
+ * will not: what was for it is dropped, and nobody waits again until it does.
+ */
+#define STALL_TIME	(5 * HZ)
+
+static unsigned long queue_lock(unsigned int max, unsigned int enc_max)
 {
 	unsigned long flags;
+	long left = 1;
 
 	spin_lock_irqsave(&lock, flags);
-	while (pending.count >= CMD_MAX ||
-	       (enc_max && pending_enc >= enc_max)) {
+	while (pending.count > max || pending_enc > enc_max) {
+		if (stalled || !left) {
+			if (!stalled)
+				pr_err("hal: the DSP takes no commands\n");
+			stalled = true;
+			pending.count = 0;
+			pending_enc = 0;
+			decode_bits = NULL;
+			break;
+		}
 		spin_unlock_irqrestore(&lock, flags);
-		wait_event(queue_moved, pending.count < CMD_MAX &&
-			   (!enc_max || pending_enc < enc_max));
+		left = wait_event_timeout(queue_moved, pending.count <= max &&
+					  pending_enc <= enc_max, STALL_TIME);
 		spin_lock_irqsave(&lock, flags);
 	}
+	return flags;
+}
+
+static void queue_cmd(const void *cmd, unsigned int len, unsigned int enc_max)
+{
+	unsigned long flags = queue_lock(CMD_MAX - 1,
+					 enc_max ? enc_max - 1 : CMD_MAX);
+
 	cmds_add(&pending, cmd, len);
 	if (enc_max)
 		pending_enc++;
 	spin_unlock_irqrestore(&lock, flags);
-}
-
-/* Returns with the lock held and nothing pending. */
-static unsigned long queue_lock_empty(void)
-{
-	unsigned long flags;
-
-	spin_lock_irqsave(&lock, flags);
-	while (pending.count) {
-		spin_unlock_irqrestore(&lock, flags);
-		wait_event(queue_moved, !pending.count);
-		spin_lock_irqsave(&lock, flags);
-	}
-	return flags;
 }
 
 static void issue(const void *cmd, unsigned int len, unsigned int enc_max)
@@ -217,6 +229,7 @@ static void submit(void)
 		pending_enc = 0;
 	}
 	decode_bits = NULL;
+	stalled = false;
 	wake_up(&queue_moved);
 }
 
@@ -240,7 +253,7 @@ EXPORT_SYMBOL(HAL_DSP_IsCmdqFull);
 
 void HAL_DSP_WaitCmdqEmpty(void)
 {
-	unsigned long flags = queue_lock_empty();
+	unsigned long flags = queue_lock(0, 0);
 
 	spin_unlock_irqrestore(&lock, flags);
 }
@@ -260,7 +273,7 @@ void HAL_DSP_EndCmdblk(void)
 {
 	BUG_ON(queue != QUEUE_BLOCK);
 	if (block.count) {
-		unsigned long flags = queue_lock_empty();
+		unsigned long flags = queue_lock(0, 0);
 
 		BUG_ON(block_enc > CMD_ENC_MAX);
 		memcpy(pending.cmd, block.cmd, block.count * CMD_SIZE);
@@ -301,7 +314,7 @@ EXPORT_SYMBOL(HAL_DSP_EndDefaultCmd);
 void HAL_DSP_StartChangeMode(int to)
 {
 	const u32 cmd = 0x1006;
-	unsigned long flags = queue_lock_empty();
+	unsigned long flags = queue_lock(0, 0);
 
 	hdr->mode = to;
 	gk_cache_clean_range(hdr, sizeof(*hdr));
@@ -460,6 +473,24 @@ void hal_dsp_free(void)
 	status = status2 = NULL;
 }
 
+/* The state before the first boot. */
+static void start_over(void)
+{
+	msg_next = msgs;
+	seq = 0;
+	pending.count = 0;
+	pending_enc = 0;
+	block.count = 0;
+	block_enc = 0;
+	decode_bits = NULL;
+	stalled = false;
+	queue = QUEUE_OFF;
+	mode = MODE_CHANGE;
+	change_wanted = false;
+	enc_to_dec = false;
+	dec_to_enc = false;
+}
+
 int HAL_DSP_Init(void)
 {
 	hdr = (void *)(get_ppm_virt() + PPM_HEADER);
@@ -477,18 +508,8 @@ int HAL_DSP_Init(void)
 		hal_dsp_free();
 		return -ENOMEM;
 	}
-	msg_next = msgs;
-
 	/* media.ko can be loaded again, and the DSP then starts from nothing */
-	seq = 0;
-	pending.count = 0;
-	pending_enc = 0;
-	decode_bits = NULL;
-	queue = QUEUE_OFF;
-	mode = MODE_CHANGE;
-	change_wanted = false;
-	enc_to_dec = false;
-	dec_to_enc = false;
+	start_over();
 
 	hdr->init_data = DSP_ADDR(get_ppm_phys() + PPM_INIT_DATA);
 	hdr->cmds = dsp_addr(cmds);
@@ -587,6 +608,28 @@ int HAL_DSP_Boot(int to)
 	return 0;
 }
 EXPORT_SYMBOL(HAL_DSP_Boot);
+
+static void clear(void *p, unsigned int size)
+{
+	memset(p, 0, size);
+	gk_cache_clean_range(p, size);
+}
+
+/*
+ * For a DSP that does not answer: both cores are held in reset, and
+ * HAL_DSP_Boot() can start them again. The caller has its interrupt off.
+ */
+void HAL_DSP_Stop(void)
+{
+	highres_timer_cancel(&submit_timer);
+	HAL_DSP_Suspend();
+	clear(cmds, PAGE_SIZE);
+	clear(msgs, MSG_RING);
+	clear(status, sizeof(*status));
+	clear(status2, sizeof(*status2));
+	start_over();
+}
+EXPORT_SYMBOL(HAL_DSP_Stop);
 
 void HAL_DSP_Reset(void)
 {

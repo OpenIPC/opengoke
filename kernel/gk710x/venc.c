@@ -491,7 +491,7 @@ static void venc_send_params(int i, u32 params)
 		}
 	}
 	if (params & PARAM_GOP) {
-		cmd.gop_n = h->gop_n;
+		cmd.gop_n = min_t(u16, h->gop_n, 255);
 		cmd.idr_interval = h->idr_interval;
 	}
 	if (params & PARAM_SENSOR_RATE)
@@ -1171,7 +1171,9 @@ int venc_stop(u32 streams)
 	HAL_DSP_EndCmdblk();
 	for (i = 0; i < MEDIA_STREAMS; i++) {
 		if (streams & 1 << i && encoders[i].state == VENC_STOPPING &&
-		    system_wait_stream(i, false)) {
+		    /* a DSP that left one running does not get the time again */
+		    (ret ? system_stream_running(i) :
+			   system_wait_stream(i, false))) {
 			pr_err("media: stream %d does not stop\n", i);
 			ret = -EIO;
 			/* or nothing could be started ever again */
@@ -1186,12 +1188,18 @@ int venc_stop(u32 streams)
 	return ret;
 }
 
-void venc_preview_started(void)
+/* The DSP encodes nothing. */
+void venc_reset(void)
 {
 	int i;
 
 	for (i = 0; i < MEDIA_STREAMS; i++)
 		encoders[i].state = VENC_IDLE;
+}
+
+void venc_preview_started(void)
+{
+	venc_reset();
 	venc_send_params(0, PARAM_SENSOR_RATE);
 }
 
