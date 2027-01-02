@@ -133,6 +133,26 @@ def log_device(ours):
     print('/dev/gk_log reads the ring in order, once')
 
 
+def timer_once(ours):
+    """Ours alone: interrupts that come faster than the timer runs out do not hold commands back."""
+    s = Side(ours)
+    m = s.m
+    m.alloc(0x1000)
+    assert m.call('HAL_DSP_Init') == 0
+    for name in ('HAL_DSP_StartDefaultCmd', 'HAL_DSP_EndDefaultCmd'): m.call(name)
+    s.regs = {APB + 0x164000: [0xFFFFFFFF, 2]}   # U-Boot's splash firmware stops
+    assert m.call('HAL_DSP_Boot', 0) == 0
+    src = m.alloc(512)
+    m.call('HAL_DSP_Write', 0x20009, src)
+    m.w(s.ptr(52), struct.pack('<8I', 0, 0, 0, 0, 0, 0, 0, 0))
+    starts = []
+    for _ in range(3):
+        starts.append(any(x[0] == 'timer' for x in s.call('HAL_DSP2_Irq')[1]))
+        m.w32(s.timer_at + 40, 1)               # struct hrtimer.state: enqueued
+    assert starts == [True, False, False], starts
+    print('the timer for the commands is set once')
+
+
 def main(theirs, ours, seed=1, steps=6000):
     sides = [Side(theirs), Side(ours)]
     for s in sides:
@@ -287,4 +307,5 @@ def main(theirs, ours, seed=1, steps=6000):
 
 if __name__ == '__main__':
     log_device(sys.argv[2])
+    timer_once(sys.argv[2])
     main(*sys.argv[1:3], *map(int, sys.argv[3:]))

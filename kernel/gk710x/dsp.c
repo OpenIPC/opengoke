@@ -418,8 +418,11 @@ void *HAL_DSP2_Irq(void)
 			submit();
 			hal_log_wake();
 		}
-	} else if (status->last_seq == seq) {
-		/* the encoder takes commands in the second part of a frame */
+	} else if (status->last_seq == seq && !hrtimer_active(&submit_timer)) {
+		/* The encoder takes commands in the second part of a frame. An
+		 * idle DSP interrupts every 4 ms: a timer set anew each time, as
+		 * the SDK's is, would only run out when an interrupt is late,
+		 * and a second start of the video took up to 10 s. */
 		highres_timer_start(&submit_timer, ktime_set(0, 8 * NSEC_PER_MSEC),
 				    HRTIMER_MODE_REL);
 	}

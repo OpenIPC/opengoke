@@ -85,4 +85,7 @@ Differences from the SDK's modules, on purpose:
 - the firmware loader above, which also cleans the cache behind what it writes;
 - no `/dev/crypto`: nothing could load a key through it, and nothing opened it;
 - `/dev/gk_log` reads the DSP's log ring directly, without a thread and a copy;
+- an interrupt does not set the timer anew that hands the DSP its commands. An idle DSP
+  interrupts every 4 ms and that timer takes 8, so with the SDK's a second start of the video
+  waits until an interrupt happens to be late: 3 to 10 s on a camera, and about 0.6 s with ours;
 - a crypto block that never answers is an error and not a hang.
