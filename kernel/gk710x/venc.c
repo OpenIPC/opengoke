@@ -1188,6 +1188,13 @@ int venc_stop(u32 streams)
 	return ret;
 }
 
+/* One that an earlier user, or an earlier media.ko, could not stop. */
+int venc_stop_left(unsigned int i)
+{
+	venc_send_stop(i);
+	return system_wait_stream(i, false);
+}
+
 /* The DSP encodes nothing. */
 void venc_reset(void)
 {
@@ -1760,14 +1767,14 @@ void venc_exit(void)
 	int i;
 
 	for (i = 0; i < MEDIA_STREAMS; i++) {
-		kfree(media.memory.roi[i]);
+		dsp_memory_put(MEMORY_ROI + i);
 		media.memory.roi[i] = NULL;
 	}
 	kfree(venc.pts);
 	venc.pts = NULL;
-	kfree(venc.ring);
+	dsp_memory_put(MEMORY_RING);
 	venc.ring = NULL;
-	kfree(venc.tables);
+	dsp_memory_put(MEMORY_VENC);
 	venc.tables = NULL;
 }
 
@@ -1775,13 +1782,14 @@ int venc_init(void)
 {
 	int i;
 
-	venc.tables = kzalloc(sizeof(*venc.tables), GFP_KERNEL);
-	venc.ring = kcalloc(RING_ENTRIES, sizeof(*venc.ring), GFP_KERNEL);
+	venc.tables = dsp_memory_get(MEMORY_VENC, sizeof(*venc.tables));
+	venc.ring = dsp_memory_get(MEMORY_RING,
+				   RING_ENTRIES * sizeof(*venc.ring));
 	venc.pts = kcalloc(RING_ENTRIES, sizeof(*venc.pts), GFP_KERNEL);
 	if (!venc.tables || !venc.ring || !venc.pts)
 		goto fail;
 	for (i = 0; i < MEDIA_STREAMS; i++) {
-		media.memory.roi[i] = kzalloc(ROI_SIZE, GFP_KERNEL);
+		media.memory.roi[i] = dsp_memory_get(MEMORY_ROI + i, ROI_SIZE);
 		if (!media.memory.roi[i])
 			goto fail;
 	}

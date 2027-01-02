@@ -665,11 +665,11 @@ void ISP_Exit(void)
 {
 	int i;
 
-	for (i = 0; i < TABLES; i++) {
-		kfree(isp.table[i]);
+	for (i = NO_TABLE + 1; i < TABLES; i++) {
+		dsp_memory_put(MEMORY_ISP + i);
 		isp.table[i] = NULL;
 	}
-	kfree(isp.fixed_pattern);
+	dsp_memory_put(MEMORY_FIXED_PATTERN);
 	isp.fixed_pattern = NULL;
 }
 
@@ -684,8 +684,9 @@ int ISP_Init(void)
 	default:
 		isp.gk7102c = false;
 	}
+	BUILD_BUG_ON(MEMORY_ISP + TABLES > MEMORY_PIECES);
 	for (i = NO_TABLE + 1; i < TABLES; i++) {
-		isp.table[i] = dsp_zalloc(isp_sizes[i].room);
+		isp.table[i] = dsp_memory_get(MEMORY_ISP + i, isp_sizes[i].room);
 		if (!isp.table[i]) {
 			ISP_Exit();
 			return -ENOMEM;

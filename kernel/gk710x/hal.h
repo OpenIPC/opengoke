@@ -78,11 +78,13 @@ enum {
 extern struct fw_info hal_fw;
 
 int HAL_DSP_GetChipId(void);
+bool HAL_DSP_IsRunning(void);
 void gk_dsp_issue_cmd(const void *cmd, unsigned int len);
 void gk_dsp_issue_enc_cmd(const void *cmd, unsigned int len, int streams);
 
 void hal_dsp_free(void);
 void hal_log_start(void);
+void hal_log_return(void);
 void hal_log_wake(void);
 
 #endif

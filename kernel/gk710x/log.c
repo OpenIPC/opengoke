@@ -76,6 +76,23 @@ void hal_log_start(void)
 	ring = next;
 }
 
+/* The DSP goes on behind the newest record. */
+void hal_log_return(void)
+{
+	struct dsp_log_record *r, *end;
+
+	r = (void *)(get_ppm_virt() + PPM_LOG);
+	end = r + PPM_LOG_SIZE / sizeof(*r);
+	gk_cache_inv_range(r, PPM_LOG_SIZE);
+	ring = next = r;
+	last_seq = 0;
+	for (; r < end; r++)
+		if (r->seq > last_seq) {
+			last_seq = r->seq;
+			next = r + 1 < end ? r + 1 : ring;
+		}
+}
+
 void hal_log_wake(void)
 {
 	wake_up_interruptible(&log_wait);

@@ -59,6 +59,7 @@ class Dsp:
         self.seq = self.messages = self.slots = self.at = 0
         self.streams, self.frame, self.session = {}, {}, {}
         self.limit = 0              # what it complains about
+        self.idle = False           # told to do nothing, until there is video again
 
     def block(self, a, first=False):
         m = self.k.m
@@ -70,6 +71,10 @@ class Dsp:
             self.k.seen.append(('command', c))
             code = u32(c)
             stream, code = code >> 30, code & 0x3FFFFFFF
+            if code in (0x1008, 0x3001): self.idle = code == 0x1008
+            if code == 0x1008:          # its next picture is the first again
+                self.slots = self.at = 0
+                self.session.clear()
             if code in (0x3004, 0x4006):
                 self.streams[stream] = jpeg = code == 0x4006
                 self.frame[stream] = 0
@@ -91,6 +96,7 @@ class Dsp:
         if on and not self.on and self.k.m.r32(HDR + 36): self.block(virt(self.k.m.r32(HDR + 36)), True)
         if not on:
             self.seq = self.messages = self.slots = self.at = 0
+            self.idle = False
             for d in (self.streams, self.frame, self.session): d.clear()
         self.on = on
 
@@ -109,8 +115,8 @@ class Dsp:
         q = m.r32(HDR + 12)
         self.messages += 1
         msg = bytearray(256)
-        for o, v in ((4, self.messages), (0x18, bsb + self.at), (0x48, 1), (0x60, self.slots),
-                     (0x80, self.limit), (0x74, bool(self.streams)), (0x78, bool(self.streams))):
+        for o, v in ((4, self.messages), (0x18, bsb + self.at), (0x48, not self.idle), (0x60, self.slots),
+                     (0x80, self.limit), (0x74, 6 if self.idle else bool(self.streams)), (0x78, bool(self.streams))):
             struct.pack_into('<I', msg, o, v)
         for s in self.streams: msg[0x98 + 2 * s] = 1
         struct.pack_into('<6I', msg, 0xB8, 0x1001, 480, 0x2003, 0x3005, 7, 0x5A03)        # what moves
@@ -134,6 +140,7 @@ class Machine:
         self.threads, self.devs, self.cdevs, self.fops, self.drvdata = [], {}, {}, {}, {}
         self.i2c, self.sensor = [], sensor or OV9732()
         self.mmap, self.maps, self.left = 0x50000000, [], 200
+        self.held = 0               # times that the DSP was put in reset
         self.largest = 1 << 22      # what kmalloc finds in one piece
         names = [n[2:] for n in dir(self) if n.startswith('k_')]
         imports = Everything(self, {n: getattr(self, 'k_' + n) for n in names})
@@ -212,7 +219,7 @@ class Machine:
     # memory and strings
     def k_kmem_cache_alloc(self, m, n, flags):
         if n > self.largest: return 0, None
-        a = m.alloc(n)
+        a = m.alloc(n, 4096) if n >= 4096 else m.alloc(n)
         if flags & 0x8000: m.w(a, bytes(n))                 # __GFP_ZERO
         return a, None
     k___kmalloc = k_kmem_cache_alloc
@@ -268,8 +275,10 @@ class Machine:
         return f
     def writer(name):
         def f(self, m, a, v):
-            self.regs[a] = v
+            # a core that was let go reads 0
+            self.regs[a] = 0 if a in (APB + 0x150000, APB + 0x160000) and v == 0xF else v
             self.seen.append((name, a, v))
+            if a == APB + 0x160000 and v != 0xF: self.held += 1
             if a == APB + 0x160000: self.dsp.power(v == 0xF)
             return 0, None
         return f

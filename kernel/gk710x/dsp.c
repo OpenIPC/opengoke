@@ -114,6 +114,7 @@ static int mode = MODE_CHANGE;
 static bool change_wanted, enc_to_dec, dec_to_enc;
 static bool debug_wanted;
 static u32 debug_level;
+static bool left;			/* the DSP goes on with our memory */
 
 static struct hrtimer submit_timer;
 
@@ -462,11 +463,13 @@ void hal_dsp_free(void)
 	if (submit_timer.function)
 		highres_timer_cancel(&submit_timer);
 	kfree(hdr_saved);
-	kfree(cmds);
-	kfree(msgs);
-	kfree(default_cmds);
-	kfree(status);
-	kfree(status2);
+	if (!left) {
+		kfree(cmds);
+		kfree(msgs);
+		kfree(default_cmds);
+		kfree(status);
+		kfree(status2);
+	}
 	hdr_saved = NULL;
 	cmds = default_cmds = NULL;
 	msgs = NULL;
@@ -582,10 +585,11 @@ int HAL_DSP_Suspend(void)
 }
 EXPORT_SYMBOL(HAL_DSP_Suspend);
 
-/* Since the chip's reset, whoever had the modules loaded. */
+/* Since the chip's reset, whoever had the modules loaded. U-Boot's splash does not count. */
 bool HAL_DSP_HasRun(void)
 {
-	return apb_read(APB_CORE_MAIN + CORE_ENTRY) != 0;
+	return !gk_boot_splash_logo &&
+	       apb_read(APB_CORE_MAIN + CORE_ENTRY) != 0;
 }
 EXPORT_SYMBOL(HAL_DSP_HasRun);
 
@@ -656,6 +660,7 @@ static void resume(void)
 	gk_cache_inv_range(cmds, sizeof(*cmds));
 	seq = cmds->seq;
 	pending.count = 0;
+	pending_enc = 0;
 
 	default_cmds = (void *)gk_phys_to_virt(DSP_PHYS(hdr->default_cmds));
 	gk_cache_inv_range(default_cmds, sizeof(*default_cmds));
@@ -672,6 +677,75 @@ static void resume(void)
 			return;
 	msg_next = msgs;
 }
+
+/*
+ * For a GK7101, whose DSP starts once per boot: some threads of its cores stay
+ * down when they are let out of a reset a second time. So it is left running,
+ * also when the modules are unloaded, and the next ones go on with it. It keeps
+ * the memory that it knows. Ours is in the header; of media.ko's there is a
+ * record, and where that is stands at the end of the page of commands.
+ */
+struct dsp_left {
+	u32 magic;
+	void *record;
+};
+
+#define LEFT_MAGIC	0x7466656c
+#define LEFT_AT		(PAGE_SIZE - 32)	/* in a cache line of its own */
+
+bool HAL_DSP_IsRunning(void)
+{
+	return HAL_DSP_HasRun() && !apb_read(APB_CORE_MAIN + CORE_RUN) &&
+	       !apb_read(APB_CORE_HW + CORE_RUN);
+}
+EXPORT_SYMBOL(HAL_DSP_IsRunning);
+
+/* No more commands. The caller has the DSP's interrupt off. */
+void HAL_DSP_Leave(void *record)
+{
+	struct dsp_left *l = (void *)cmds + LEFT_AT;
+
+	BUILD_BUG_ON(sizeof(*cmds) > LEFT_AT - 32);
+	highres_timer_cancel(&submit_timer);
+	pending.count = 0;
+	pending_enc = 0;
+	decode_bits = NULL;
+	stalled = false;
+	l->magic = LEFT_MAGIC;
+	l->record = record;
+	left = true;
+}
+EXPORT_SYMBOL(HAL_DSP_Leave);
+
+/* The record, if there is a DSP that was left. */
+void *HAL_DSP_GetLeft(void)
+{
+	const struct dsp_header *h = (void *)(get_ppm_virt() + PPM_HEADER);
+	const struct dsp_left *l;
+
+	if (!HAL_DSP_IsRunning() || !h->cmds)
+		return NULL;
+	l = (void *)gk_phys_to_virt(DSP_PHYS(h->cmds)) + LEFT_AT;
+	return l->magic == LEFT_MAGIC ? l->record : NULL;
+}
+EXPORT_SYMBOL(HAL_DSP_GetLeft);
+
+/* In place of HAL_DSP_Init() and HAL_DSP_Boot() then. */
+int HAL_DSP_Return(void)
+{
+	hdr_saved = kzalloc(sizeof(*hdr), GFP_KERNEL);
+	if (!hdr_saved)
+		return -ENOMEM;
+	resume();
+	status = (void *)gk_phys_to_virt(DSP_PHYS(hdr->status));
+	status2 = (void *)gk_phys_to_virt(DSP_PHYS(hdr->status2));
+	left = true;
+	highres_timer_init(&submit_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	submit_timer.function = submit_late;
+	hal_log_return();
+	return 0;
+}
+EXPORT_SYMBOL(HAL_DSP_Return);
 
 int HAL_DSP_SystemEvent(u32 event)
 {
