@@ -61,6 +61,7 @@ TABLES = {0x04: (8, 12), 0x08: (4, 8, 12, 16), 0x0A: (16, 20, 28), 0x0D: (8,), 0
 
 def refused(cmd, arg):
     """What the SDK's takes without a look at it, and ours does not."""
+    if cmd == 0x7680 and Machine.chip == CHIPS['GK7101']: return True            # a reset that its DSP does not survive
     if not isinstance(arg, bytes): return False
     word = lambda i: struct.unpack_from('<I', arg.ljust(80, b'\0'), 4 * i)[0]
     if cmd == 0x40047683: return any(word(i) > 2 for i in range(4))             # types
@@ -164,6 +165,10 @@ class Side:
         # at a rate that is not the sensor's own, the SDK's gets the length of a picture wrong
         if not self.rated and cmd in TICKS and wrote: wrote[0][1][TICKS[cmd]] = 'a time'
         return r, wrote, self.data(), self.did()
+
+    def video(self):
+        """Ours: is there a preview, or are there streams? struct media, media.h"""
+        return self.k.m.r32(self.k.m.sym['media'] + 12) in (1, 2)
 
     def event(self, e):
         """One of the board code's: a change of clocks, sleep."""
@@ -371,6 +376,7 @@ def main(hal, sensor, hw, theirs, ours=None, seed=1, rounds=12):
                     cmd = rng.choice(known)
                     arg = struct.pack('<32I', *(rng.choice((0, 1, 2, rng.randrange(1024))) for _ in range(32)))
                 if refused(cmd, arg) or slept and cmd == 0x80046922: continue     # as in test_vi.py
+                if cmd == 0x40046F00 and not sides[2].video(): continue           # ours has no place for an overlay then
                 what = 'round %d, call %d, %08x %s' % (n, i, cmd, arg.hex() if isinstance(arg, bytes) else arg)
                 a, a2, b = (s.ioctl(cmd, arg) for s in sides)
                 used.add(cmd)
@@ -440,7 +446,8 @@ def state(s):
 
 def silent(hal, sensor, ours, calls):
     """The DSP stops to answer, before the first picture or with the streams running: that is
-    an error and not a hang, and then a start goes as the first one did; on a GK7101 it is refused."""
+    an error and not a hang, and then a start goes as the first one did. A GK7101's is not reset for
+    that, but told to stop what it does when it answers again."""
     first = next(i for i, c in enumerate(calls) if c[0] == 0x7681)
     fresh = Side(hal, sensor, ours)
     good = [fresh.ioctl(cmd, arg)[0] for cmd, arg in calls]
@@ -456,17 +463,12 @@ def silent(hal, sensor, ours, calls):
         r = s.ioctl(0x40047654, 0)[0], state(s)
         if r != (0, 0): sys.exit('DIFFERS: with a silent DSP the stop gives %s, and the state %s' % r)
         s.k.dsp.silent = False
-        if Machine.chip == CHIPS['GK7101']:                 # starts once per boot
-            for cmd, arg in calls[:first]: s.ioctl(cmd, arg)
-            r = s.ioctl(*calls[first])[0]
-            if r != -5: sys.exit('DIFFERS: a second start of the DSP gives %s' % r)
-            continue
         for i, (cmd, arg) in enumerate(calls):
             r = s.ioctl(cmd, arg)[0]
             if r != good[i]: sys.exit('DIFFERS: after a silent DSP call %d, %08x gives %s, not %s' % (i, cmd, r, good[i]))
         if s.k.dsp.streams != fresh.k.dsp.streams: sys.exit('DIFFERS: other streams after a silent DSP')
-    print('a silent DSP gives errors, and the next start is ' +
-          ('refused' if Machine.chip == CHIPS['GK7101'] else 'as good as the first'))
+        if Machine.chip == CHIPS['GK7101'] and s.k.held: sys.exit('DIFFERS: a reset that it does not survive')
+    print('a silent DSP gives errors, and the next start is as good as the first')
 
 
 def frame_times(new, calls):

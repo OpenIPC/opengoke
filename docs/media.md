@@ -155,10 +155,15 @@ it never turns that on, and nothing says so: the picture is noisy and takes many
 
 Its DSP starts once per boot. Held in reset and started again, after its firmware has run, some of
 the cores' threads never start; fresh firmware and the DSP's other reset registers do not
-help. So on this chip `media.ko` cannot be loaded a second time, nor a DSP be started again that
-stopped to answer: both starts fail at once, and the log says to reboot. With the SDK's modules the
-camera reset itself there. Stopping and starting the streamer is not affected, the DSP goes on
-running meanwhile.
+help. When the SDK's modules are unloaded the camera resets itself. Ours do not reset the DSP: they
+leave it running and idle when they are unloaded, and the memory that it knows, some 1.7 MiB, stays
+where it is; the next ones, also another `hal.ko`, find that through the DSP's header and go on as
+after a stop of the streamer.
+
+After a start without a picture from the sensor the DSP waits for one. The next start, with a sensor
+that works, first has it stop that, and then goes on. What needs a reboot, and the log says so at
+the next start: a sensor that dies in the middle of a picture, upon which the firmware stops for
+good, and a DSP that an older version of these modules has left in reset.
 
 `devmem` cannot read this chip's registers: the bus refuses user space.
 
@@ -223,6 +228,9 @@ Of a lit room, one after the other from the same place, the snapshots look the s
 
 - 15 minutes: 13502 pictures in 900 s, all of them decode, and the free memory stays the same.
 - The streamer stopped and started 5 times; then all modules unloaded, loaded and started again.
+- All modules unloaded and loaded again 12 times in a row, 9 of them after a `SIGKILL` of the
+  streamer. An earlier version hung there: the DSP says that it is idle while its input still takes the
+  rest of a picture, and after a reset in that time no start gets a picture until the chip is reset.
 - The time, a text and the logo are in their places in both streams and in the JPEG.
 - With no free piece of 1 MiB, as in OpenIPC/firmware#3468, the SDK's `media.ko` fails to load
   and ours streams: 2 + 0.5 Mbit/s, and 4 + 1 Mbit/s at a constant rate, without a bad picture.
@@ -250,13 +258,18 @@ each after a reboot, with the same settings, of a still room with the lens far o
   memory stays the same.
 - The streamer stopped and started 10 times, 3 of them after a `SIGKILL`: 2.6 to 3.0 s each.
 - Mirrored, flipped, at 20 pictures a second, and with the time in the picture.
-- `media.ko` unloaded and loaded again: the start is refused and the log says why.
+- `media.ko`, and in every second round `hal.ko` and the rest too, unloaded and loaded again 36 times,
+  a third of them after a `SIGKILL` of the streamer: two streams in 2.6 s each time. The 5 minutes
+  and the 10 restarts above were repeated after 20 of these: 7478 and 4498 pictures, all decode.
+- The sensor held in reset before a start: that start fails, and the next one streams, also with
+  `media.ko` loaded anew in between.
+- The sensor held in reset while the streams run: the firmware gives up, and the log asks for a reboot.
 
 Its kernel lacked four functions too, and the same small module supplied them.
 
 ### Not tested
 
-- A sensor that dies while the streams run: on the model only.
+- A sensor that dies while the streams run, on a GK7102C-A: on the model only.
 - A sharp picture, and one with much motion in it, on a GK7101.
 - Daylight, and the exposure and white balance loop while the light changes.
 - Suspend and resume of the whole camera, fields from an interlaced sensor, and B pictures: the

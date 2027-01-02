@@ -255,6 +255,10 @@ static int __init hal_init(void)
 
 	BUILD_BUG_ON(sizeof(struct fw_info) != 76);
 	BUILD_BUG_ON(sizeof(struct fw_section) != 32);
+	if (HAL_DSP_IsRunning()) {	/* it was left so */
+		hal_fw.loaded = 1;
+		return 0;
+	}
 	if (!fw_key)
 		return 0;
 	ret = load_file();

@@ -104,6 +104,31 @@ extern struct media {
 	struct media_memory memory;
 } media;
 
+/* memory that the DSP knows: main.c */
+enum {
+	MEMORY_OVERLAY,
+	MEMORY_WARP,
+	MEMORY_RING,
+	MEMORY_VENC,
+	MEMORY_ROI,
+	MEMORY_FIXED_PATTERN = MEMORY_ROI + MEDIA_STREAMS,
+	MEMORY_ISP,			/* and what follows */
+	MEMORY_PIECES = 64
+};
+
+struct memory_record {
+	bool waiting;			/* the DSP does, for a picture */
+	bool stopped;			/* by itself; only a reset would help */
+	struct {
+		void *at;
+		u32 size;
+	} piece[MEMORY_PIECES];
+};
+
+extern struct memory_record *dsp_memory;
+void *dsp_memory_get(unsigned int piece, u32 size);
+void dsp_memory_put(unsigned int piece);
+
 /* memory the user can have in his address space */
 enum media_map_id {
 	MAP_NONE,
@@ -304,6 +329,10 @@ int HAL_DSP_Boot(int mode);
 int HAL_DSP_Suspend(void);
 int HAL_DSP_GetChipId(void);
 bool HAL_DSP_HasRun(void);
+bool HAL_DSP_IsRunning(void);
+void HAL_DSP_Leave(void *record);
+void *HAL_DSP_GetLeft(void);
+int HAL_DSP_Return(void);
 void HAL_DSP_Stop(void);
 int HAL_DSP_SystemEvent(u32 event);
 int HAL_DSP_IsEncToDec(void);
@@ -479,6 +508,7 @@ int system_motion_ioctl(struct media_file *file, unsigned int cmd,
 			void __user *user);
 int SYS_Get_ChipID(void);
 void system_find_chip(void);
+bool system_dsp_stays(void);
 void system_set_temporal_filter(int filter);
 u8 system_capture_id(unsigned int channel);
 bool system_fields(const struct channel *c);
@@ -503,6 +533,7 @@ void venc_stream_idle(unsigned int stream);
 void venc_message(const struct dsp_msg *msg);
 void venc_preview_started(void);
 void venc_reset(void);
+int venc_stop_left(unsigned int stream);
 int venc_stop(u32 streams);
 void venc_get_ring(u32 *addr, u32 *size);
 

@@ -325,6 +325,55 @@ fail_region:
 	return ret;
 }
 
+/*
+ * Memory that the DSP knows. A GK7101's goes on when the modules are unloaded, and
+ * with it the memory: nothing is freed then, and the next media.ko finds it all
+ * in the record that hal.ko has for it.
+ */
+struct memory_record *dsp_memory;
+static bool returned;
+
+static int dsp_memory_init(void)
+{
+	if (system_dsp_stays())
+		dsp_memory = HAL_DSP_GetLeft();
+	returned = dsp_memory;
+	if (!returned)
+		dsp_memory = kzalloc(sizeof(*dsp_memory), GFP_KERNEL);
+	return dsp_memory ? 0 : -ENOMEM;
+}
+
+static void dsp_memory_exit(void)
+{
+	if (!system_dsp_stays())
+		kfree(dsp_memory);
+	dsp_memory = NULL;
+}
+
+/* Zeroes, as from kzalloc(). Not less than 512 bytes: dsp_zalloc(). */
+void *dsp_memory_get(unsigned int piece, u32 size)
+{
+	void *p = dsp_memory->piece[piece].at;
+
+	size = max_t(u32, size, 512);
+	if (p && dsp_memory->piece[piece].size == size) {
+		memset(p, 0, size);	/* the DSP is idle */
+		return p;
+	}
+	p = kzalloc(size, GFP_KERNEL | __GFP_NOWARN);
+	dsp_memory->piece[piece].at = p;
+	dsp_memory->piece[piece].size = size;
+	return p;
+}
+
+void dsp_memory_put(unsigned int piece)
+{
+	if (system_dsp_stays())
+		return;
+	kfree(dsp_memory->piece[piece].at);
+	dsp_memory->piece[piece].at = NULL;
+}
+
 static void *overlay_pages;	/* or NULL: a part of the encoder's buffer */
 
 /*
@@ -334,7 +383,9 @@ static void *overlay_pages;	/* or NULL: a part of the encoder's buffer */
  */
 static int __init overlay_init(void)
 {
-	overlay_pages = kzalloc(OVERLAY_MEMORY, GFP_KERNEL | __GFP_NOWARN);
+	/* the DSP was told once how large the encoder's buffer is */
+	if (!returned || dsp_memory->piece[MEMORY_OVERLAY].at)
+		overlay_pages = dsp_memory_get(MEMORY_OVERLAY, OVERLAY_MEMORY);
 	if (overlay_pages) {
 		media.memory.overlay = virt_to_phys(overlay_pages);
 		return 0;
@@ -357,9 +408,12 @@ static int __init media_init(void)
 	media.memory.dsp_size = get_dspmem_size();
 	memset((void *)get_bsbmem_virt(), 0, media.memory.bits_size);
 	system_find_chip();
-	ret = overlay_init();
+	ret = dsp_memory_init();
 	if (ret)
 		return ret;
+	ret = overlay_init();
+	if (ret)
+		goto fail_memory;
 	ret = ISP_Init();
 	if (ret)
 		goto fail_overlay;
@@ -390,7 +444,9 @@ fail_vi:
 fail_isp:
 	ISP_Exit();
 fail_overlay:
-	kfree(overlay_pages);
+	dsp_memory_put(MEMORY_OVERLAY);
+fail_memory:
+	dsp_memory_exit();
 	return ret;
 }
 module_init(media_init);
@@ -405,7 +461,8 @@ static void __exit media_exit(void)
 	venc_exit();
 	VI_Exit();
 	ISP_Exit();
-	kfree(overlay_pages);
+	dsp_memory_put(MEMORY_OVERLAY);
+	dsp_memory_exit();
 }
 module_exit(media_exit);
 

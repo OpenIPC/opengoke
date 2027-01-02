@@ -132,6 +132,12 @@ void system_find_chip(void)
 	chip = HAL_DSP_GetChipId();
 }
 
+/* It is not held in reset any more once it runs: hal.ko's HAL_DSP_Leave(). */
+bool system_dsp_stays(void)
+{
+	return chip == CHIP_GK7101 && HAL_DSP_IsRunning();
+}
+
 bool system_active(void)
 {
 	return media.state == MEDIA_PREVIEW || media.state == MEDIA_ENCODING;
@@ -803,20 +809,51 @@ static void system_reset_dsp(void)
 {
 	int i;
 
-	pr_err("media: the DSP does not answer, it gets reset\n");
 	disable_irq(DSP_VCORE_IRQ);
-	dsp.booted = false;
-	HAL_DSP_Stop();
-	dsp.mode = 3;
-	dsp.state = DSP_OFF;
+	if (system_dsp_stays()) {
+		pr_err("media: the DSP does not answer, it waits for a picture\n");
+		dsp_memory->waiting = true;
+		HAL_DSP_Leave(dsp_memory);
+	} else {
+		pr_err("media: the DSP does not answer, it gets reset\n");
+		dsp.booted = false;
+		dsp_memory->stopped = false;
+		HAL_DSP_Stop();
+		dsp.mode = 3;
+		dsp.state = DSP_OFF;
+		dsp.main_picture = 0;
+		memset(dsp.running, 0, sizeof(dsp.running));
+	}
 	dsp.limit = 0;
-	dsp.main_picture = 0;
-	memset(dsp.running, 0, sizeof(dsp.running));
 	venc_reset();
 	for (i = 0; i < MEDIA_CHANNELS; i++)
 		system_channels[i].streams = 0;
 	media.state = MEDIA_IDLE;
 	enable_irq(DSP_VCORE_IRQ);
+}
+
+/*
+ * A DSP that could not be reset goes on when the sensor gives pictures again. It
+ * then does what it was told last, and first has to stop that.
+ */
+static int system_wake_dsp(void)
+{
+	int i, ret = system_wait_frames(1);
+
+	for (i = 0; i < MEDIA_STREAMS && !ret; i++)
+		if (ACCESS_ONCE(dsp.running[i]))
+			ret = venc_stop_left(i);
+	if (!ret && ACCESS_ONCE(dsp.state) != DSP_TIMER) {
+		HAL_DSP_Write(DSP_TIMER_MODE, NULL);
+		ret = dsp_wait(ACCESS_ONCE(dsp.state) == DSP_TIMER);
+	}
+	if (ret) {
+		pr_err("media: no picture from the sensor\n");
+		system_reset_dsp();
+		return ret;
+	}
+	dsp_memory->waiting = false;
+	return 0;
 }
 
 static int system_start_preview(void)
@@ -833,16 +870,21 @@ static int system_start_preview(void)
 	ret = preview_check();
 	if (ret)
 		return ret;
-	if (!boot && dsp.state != DSP_TIMER)
-		return -EIO;
-	/*
-	 * A GK7101's cores do not come back from a reset once their firmware has
-	 * run: some of the threads never start. Only a reboot helps.
-	 */
-	if (boot && SYS_Get_ChipID() == CHIP_GK7101 && HAL_DSP_HasRun()) {
-		pr_err("media: this chip's DSP starts once per boot, reboot the camera\n");
+	/* it has given up by itself, or other modules had it and left no record */
+	if (SYS_Get_ChipID() == CHIP_GK7101 && HAL_DSP_HasRun() &&
+	    (dsp_memory->stopped || !HAL_DSP_IsRunning() ||
+	     (boot && !dsp_memory->waiting))) {
+		pr_err("media: the DSP has stopped, and this chip's starts once per boot: reboot the camera\n");
 		return -EIO;
 	}
+	if (dsp_memory->waiting) {
+		ret = system_wake_dsp();
+		if (ret)
+			return ret;
+		boot = false;
+	}
+	if (!boot && dsp.state != DSP_TIMER)
+		return -EIO;
 	system_limits.high_resolution = main->width > SLICE_WIDTH;
 	preview_set_buffers();
 	ret = preview_set_sensor();
@@ -950,6 +992,7 @@ static void system_message(const struct dsp_msg *msg)
 	}
 	if (msg->limit == DSP_LIMIT_FATAL) {
 		dsp.limit = msg->limit;
+		dsp_memory->stopped = true;
 		schedule_work(&give_up);
 		return;
 	}
@@ -1444,7 +1487,7 @@ int system_ioctl(unsigned int cmd, unsigned long arg)
 
 	switch (cmd) {
 	case 0x7680:
-		return HAL_DSP_Suspend();
+		return system_dsp_stays() ? 0 : HAL_DSP_Suspend();
 	case 0x7681:
 		return system_start_preview();
 	case 0x7682:
@@ -1525,10 +1568,17 @@ int system_init(void)
 
 	system_set_arbiter();
 	system_set_temporal_filter(1);
-	dsp.warp = kzalloc(sizeof(*dsp.warp), GFP_KERNEL);
+	dsp.warp = dsp_memory_get(MEMORY_WARP, sizeof(*dsp.warp));
 	if (!dsp.warp)
 		return -ENOMEM;
-	ret = HAL_DSP_Init();
+	if (HAL_DSP_GetLeft() && system_dsp_stays()) {
+		ret = HAL_DSP_Return();
+		dsp.booted = true;
+		dsp.mode = 0;
+		dsp.state = DSP_TIMER;
+	} else {
+		ret = HAL_DSP_Init();
+	}
 	if (ret)
 		goto fail;
 	ret = request_irq(DSP_VCORE_IRQ, system_irq,
@@ -1540,7 +1590,7 @@ int system_init(void)
 	dsp.up = true;
 	return 0;
 fail:
-	kfree(dsp.warp);
+	dsp_memory_put(MEMORY_WARP);
 	dsp.warp = NULL;
 	return ret;
 }
@@ -1549,12 +1599,24 @@ void system_exit(void)
 {
 	if (!dsp.up)
 		return;
+	mutex_lock(&media.lock);
+	system_stop();			/* a streamer that was killed did not */
+	mutex_unlock(&media.lock);
+	/*
+	 * The DSP says that it is idle while its input still takes the rest of a
+	 * picture. After a reset in there no start gets a picture until the next
+	 * reset of the chip.
+	 */
+	if (dsp.booted && !system_dsp_stays())
+		msleep(min(media.info.cap.frame_time / 256000, 2000U) + 1);
 	gk_unregister_event_notifier(&system_notifier);
 	free_irq(DSP_VCORE_IRQ, &dsp);
 	cancel_work_sync(&give_up);
 	/* it would go on writing to what gets freed now */
-	if (dsp.booted)
+	if (system_dsp_stays())
+		HAL_DSP_Leave(dsp_memory);
+	else if (dsp.booted)
 		HAL_DSP_Suspend();
-	kfree(dsp.warp);
+	dsp_memory_put(MEMORY_WARP);
 	dsp.up = false;
 }
